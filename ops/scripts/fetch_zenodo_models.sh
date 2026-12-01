@@ -30,7 +30,8 @@ mkdir -p "$DEST"
 cd "$DEST"
 
 echo "Fetching file list for Zenodo record ${ZENODO_RECORD}..."
-curl -fsSL "$ZENODO_API" -o record.json
+# Zenodo answers 403 to curl's default User-Agent (seen 2026-12-01 with curl 7.88.1).
+curl -fsSL -A "dietnet-platform-build/1.0" "$ZENODO_API" -o record.json
 
 # Each Zenodo record file has a direct download link at .files[].links.self
 python3 - "$DEST" "$WANTED_FILE" "$TRAINING_FILE" <<'PYEOF'

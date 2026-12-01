@@ -130,7 +130,8 @@ def main():
     res_df['Most_voted_continent'] = mostvoted_continents
 
     # Add samples missingness
-    miss = pd.read_csv(args.sample_missingness, sep=r'\s+')[['IID', 'F_MISS']]
+    # IIDs as text: numeric IDs would become ints (and lose leading zeros) and not match the sample IDs
+    miss = pd.read_csv(args.sample_missingness, sep=r'\s+', dtype={'IID': str})[['IID', 'F_MISS']]
     res_df = res_df.merge(miss, left_on='Samples', right_on='IID')
     
     # Save df of results to file

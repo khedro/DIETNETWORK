@@ -19,6 +19,8 @@ PLINK = "/opt/plink/plink"
 PLINK2 = "/opt/plink2/plink2"
 SAMPLES_PER_USER = 50
 SEED = 2026
+# Users whose PLINK upload gets numeric sample IDs (0001, 0002, ...).
+NUMERIC_ID_USERS = {"user6"}
 
 # user -> (format, how the browser selects the files, expected outcome)
 USERS = {
@@ -65,6 +67,13 @@ def main() -> None:
         if fmt == "plink":
             run(PLINK, "--bfile", base, "--real-ref-alleles", "--make-bed", "--out", prefix)
             files = [prefix + ".bed", prefix + ".bim", prefix + ".fam"]
+            if user in NUMERIC_ID_USERS:
+                # Numeric IDs with leading zeros: read as numbers they'd become 1..50 and match nothing.
+                chosen = [(f"{k:04d}", f"{k:04d}") for k in range(1, len(chosen) + 1)]
+                with open(prefix + ".fam") as f:
+                    rows = [line.split() for line in f]
+                with open(prefix + ".fam", "w") as f:
+                    f.writelines(" ".join([fid, iid] + r[2:]) + "\n" for (fid, iid), r in zip(chosen, rows))
         elif fmt == "low_overlap":
             extract = os.path.join(user_dir, "extract.txt")
             with open(low_overlap_bim) as f, open(extract, "w") as g:

@@ -82,7 +82,8 @@ def main():
     kgp_pop_colors = [pop_palette[i] for i in kgp_df['Pop_label']]
     kgp_continent_colors = [continent_palette[pop_to_continent[i]] for i in kgp_df['Pop_label']]
 
-    user_compiled_preds = pd.read_csv(args.user_compiled_predictions, sep='\t').fillna('None')
+    # Sample IDs as text: numeric IDs (e.g. 1001) would otherwise become ints and not match the hdf5 IDs
+    user_compiled_preds = pd.read_csv(args.user_compiled_predictions, sep='\t', dtype={'Samples': str}).fillna('None')
     user_df_merge = pd.merge(user_df, user_compiled_preds, on='Samples')
     user_pop_colors = [pop_palette[i] for i in user_df_merge['Most_voted_population']]
     user_continent_colors = [continent_palette[i] for i in user_df_merge['Most_voted_continent']]
