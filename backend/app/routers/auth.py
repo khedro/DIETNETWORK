@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.captcha import verify_captcha
 from app.config import get_settings
@@ -12,30 +13,24 @@ from app.email import send_verification_email
 from app.models import AuditLog, EmailVerificationToken, User
 from app.rate_limit import clear_failed_logins, is_locked_out, register_failed_login
 from app.schemas import LoginRequest, SignupRequest, UserOut
-from app.security import (
-    create_access_token,
-    hash_password,
-    hash_token,
-    new_opaque_token,
-    verify_password,
-)
+from app.security import hash_password, hash_token, new_opaque_token, set_session_cookie, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 settings = get_settings()
 
 
-def _set_session_cookie(response: Response, user_id: str) -> None:
-    token = create_access_token(user_id)
-    response.set_cookie(
-        "access_token",
-        token,
-        max_age=settings.access_token_ttl_minutes * 60,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="lax",
-        domain=settings.cookie_domain,
-        path="/",
+async def _send_new_verification(db: AsyncSession, user: User) -> None:
+    raw_token, token_hash = new_opaque_token()
+    db.add(
+        EmailVerificationToken(
+            user_id=user.id,
+            token_hash=token_hash,
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=settings.email_verification_ttl_hours),
+        )
     )
+    await db.commit()
+    # smtplib blocks; run it off the event loop so other requests keep being served.
+    await run_in_threadpool(send_verification_email, user.email, f"{settings.frontend_url}/verify?token={raw_token}")
 
 
 async def _audit(db: AsyncSession, user_id: str | None, event: str, ip: str, detail: str = "") -> None:
@@ -50,7 +45,10 @@ async def signup(payload: SignupRequest, request_ip: str = Depends(client_ip), d
 
     existing = (await db.execute(select(User).where(User.email == payload.email))).scalar_one_or_none()
     if existing:
-        # Do not reveal whether the account exists; behave as if signup succeeded.
+        # Lost or expired link: signing up again sends a fresh one. Same reply
+        # either way, so this does not reveal whether the account exists.
+        if not existing.is_verified:
+            await _send_new_verification(db, existing)
         return UserOut(id="", email=payload.email, is_verified=False, created_at=datetime.now(timezone.utc))
 
     user = User(
@@ -61,20 +59,8 @@ async def signup(payload: SignupRequest, request_ip: str = Depends(client_ip), d
     )
     db.add(user)
     await db.flush()
-
-    raw_token, token_hash = new_opaque_token()
-    db.add(
-        EmailVerificationToken(
-            user_id=user.id,
-            token_hash=token_hash,
-            expires_at=datetime.now(timezone.utc) + timedelta(hours=settings.email_verification_ttl_hours),
-        )
-    )
-    await db.commit()
+    await _send_new_verification(db, user)
     await db.refresh(user)
-
-    verify_url = f"{settings.frontend_url}/verify?token={raw_token}"
-    send_verification_email(user.email, verify_url)
     await _audit(db, user.id, "signup", request_ip)
 
     return user
@@ -127,7 +113,7 @@ async def login(
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Please verify your email before logging in")
 
     await clear_failed_logins(payload.email, request_ip)
-    _set_session_cookie(response, user.id)
+    set_session_cookie(response, user.id)
     await _audit(db, user.id, "login_success", request_ip)
     return user
 

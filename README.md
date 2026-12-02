@@ -2,11 +2,9 @@
 
 A deep learning framework for genetic ancestry inference from SNP genotype data.
 
-> **Web platform:** this repo also includes a full production web platform
-> (SvelteKit + FastAPI + Celery + Postgres, deployed to Arbutus via Pulumi)
-> that lets registered users upload genotypes and run this inference
-> pipeline through a browser. See [DEPLOYMENT.md](DEPLOYMENT.md) and
-> [deployPlan.md](deployPlan.md) for the full design and setup steps.
+> **Web platform:** this repo also contains a web platform that lets registered
+> users upload genotypes and run this inference pipeline from a browser. See
+> [Web platform](#web-platform) at the end of this README for how it is built and run.
 
 The released pretrained models were trained on the 1000 Genomes Project (1KGP) dataset to classify individuals into 24 populations.
 
@@ -59,30 +57,33 @@ source <env_name>/bin/activate
 
 ##### 2. Run the inference script
 ```
-bash DIETNETWORK/Dietnet_inference/infer.sh <plink_path> <dietnet_code_path> <dietnet_files_path> <plink_prefix> <output_prefix>
+bash DIETNETWORK/Dietnet_inference/infer.sh <plink_path> <dietnet_code_path> <dietnet_files_path> \
+     <plink_prefix> <output_prefix> <nb_folds> <nb_reps>
 ```
 - `plink_path` Path to the PLINK executable (e.g., `bin/plink`)
 - `dietnet_code_path` Path to the Diet Network inference scripts in this repo (e.g., `DIETNETWORK/Dietnet_inference`)
-- `dietnet_files_path` Path to the Diet Network files downloaded from Zenodo, containing `DN_SNPS/` and `DN_MODELS/` (e.g., `~/Downloads/Dietnet_inference`)
+- `dietnet_files_path` Folder with `DN_SNPS/` and `DN_MODELS/` (from the Zenodo inference archive) and `1KGP/` (see below)
 - `plink_prefix` Prefix of the PLINK dataset (e.g., `mydata` for `mydata.bed/.bim/.fam`)
-- `output_prefix` Prefix for output files. Use a relative name (e.g., `myresults`), not an absolute path: `infer.sh` reuses it inside its per-model output directory, so an absolute path produces a broken path and the per-model results are silently not saved.
+- `output_prefix` Prefix for output files, as a relative name (e.g., `myresults`); outputs are written to the current folder
+- `nb_folds` `nb_reps` Number of folds and repeats of the released models: `5 3` (15 models)
 
-> **Correction (fork):** the upstream README (commit `d69d184`) documented this command as
-> `infer.sh <plink_prefix> <output_prefix> <plink_path> <dietnet_path>`, which does not
-> match the script. `infer.sh` actually takes five arguments in the order shown above
-> (see the argument parsing at the top of `Dietnet_inference/infer.sh`). The usage
-> above has been corrected in this fork; `infer.sh` itself is unchanged.
+`1KGP/` holds the reference used by the quality check: `1KGP_2322inds_24pops_230Ksnps.hdf5`
+(`1KGP_dataset.hdf5` from the Zenodo training archive), `1000G.2322samples.labels.txt` (columns
+`sample`, `label`) and `1KGP_2322inds_24pops_230Ksnps_parition.npz` (the training fold partition,
+in `ops/dietnet_1kgp/`). The quality check also needs `scikit-learn` installed.
+
+The script first checks that, with only the SNPs your data shares with the models, the 15 models
+still classify the 1KGP samples they never trained on with at least 95 % mean continent accuracy;
+below that it stops. It renames `<plink_prefix>.bim` to `<plink_prefix>_original.bim` and writes a
+copy with rewritten SNP IDs in its place.
 
 #### Output files
-At the end of the run, the following files and directories are generated:
-- `<output_prefix>.hdf5` HDF5 file containing the processed Diet Network input dataset generated from the query PLINK files.
-- `<output_prefix>_dietnetsnps_extractedsnps.txt` List of SNPs from the query dataset that overlap with the SNPs used to train the Diet Network models.
-- `<output_prefix>_dietnetsnps_notextractedsnps.txt` List of training SNPs that were not found in the query PLINK dataset.
-- `<output_prefix>_dietnet_predictions.txt` Tab-delimited file containing all samples and their predicted ancestry labels across the 15 trained models.
-- `<output_prefix>_DIETNET_RESULTS_BY_MODEL/output_prefix_model{1-5}_{1-3}_infered.npz` Directory containing per-model outputs, including:
-  -  Predicted ancestry label
-  -  Softmax probability scores
-  -  Final hidden-layer embeddings for each sample
+At the end of the run, the following files are generated:
+- `<output_prefix>_included_snps.txt` / `_excluded_snps.txt` Training SNPs found / not found in the query dataset.
+- `<output_prefix>_predictions.txt` Per sample: missing rate, most-voted continent and population, and all model votes.
+- `<output_prefix>_predictions_bymodel_population.txt` / `_bymodel_continent.txt` The label predicted by each of the 15 models.
+- `<output_prefix>_barplot_population.png` / `_barplot_continent.png` Predicted labels of every sample, per model.
+- `<output_prefix>_representation_pop.png` / `_representation_continent.png` PCA of the models' last hidden layer: 1KGP samples and yours.
 
 
 
@@ -237,3 +238,58 @@ optional arguments:
     - **Class labels**: used to compute the embedding (in classification and regression tasks) and used as prediction in classification task
     - **Regression labels**: used as prediction in regression task 
 - **Config**
+
+
+## Web platform
+
+The rest of this repo is a web service around the inference pipeline above. Researchers sign up,
+upload genotypes in a browser, and get their results by email and as an encrypted zip. The model
+code (`Dietnet_inference/`, `Dietnet_train_and_evaluate/`) is used as-is: the platform only
+prepares the upload and calls `infer.sh`.
+
+```
+browser ──HTTPS──▶ caddy ──▶ frontend   (web pages)
+                       └──▶ backend ──▶ postgres  (accounts, jobs)
+                                  └──▶ redis ──▶ worker ──▶ infer.sh (15 models)
+                                  └──▶ /data (uploads and results, shared folder)
+                    beat ──▶ redis   (nightly 30-day cleanup)
+```
+
+| Folder / file | What it is |
+|---|---|
+| `frontend/` | SvelteKit website: sign-up, login, upload, job pages, results download |
+| `backend/` | FastAPI server: accounts and email verification, uploads, job status, encrypted zip downloads; database schema in `backend/alembic/` |
+| `worker/` | Celery worker: converts uploads to PLINK, runs the pre-flight checks, calls `infer.sh`, builds the results table and job log, sends emails; also the nightly cleanup |
+| `ops/` | `fetch_zenodo_models.sh` (puts the model files in the worker image at build time), `dietnet_1kgp/` (1KGP fold partition), `usage_stats.sql` |
+| `docker-compose.yml`, `Caddyfile` | The running stack: caddy, frontend, backend, worker, beat, postgres, redis (+ mailhog in test setups) |
+| `docker-compose.local-test.yml`, `localDeployICM.sh` | Deploy on a shared server (ports 8080/8443, MailHog instead of real email) |
+| `docker-compose.dev.yml` | Laptop development without TLS |
+| `infra/` | Pulumi program that creates the production VM on Arbutus |
+| `tests/` | API checks (`run_all.sh`) and a 12-user browser simulation (`e2e/run.sh`) |
+| `docs/` | Team specification, publication, architecture diagram |
+| `wiki/` | Notes maintained by an LLM agent about the model and the platform |
+
+**One analysis, start to finish**
+1. The user uploads a VCF, bgen or PLINK file. The backend saves it to `/data/<user>/<job>/raw`,
+   creates a `queued` job in Postgres (one active job per user) and puts the job ID on the Redis queue.
+2. The worker takes jobs first come, first served, up to 9 at a time, and emails "job started".
+3. It converts the upload to PLINK and checks it: at most 10,000 samples, at least 1,000 of the
+   229,986 panel SNPs, alleles matching the panel. A failed check ends the job with a message.
+4. It runs `infer.sh` with `5 3`: quality check on 1KGP, then the 15 models, the vote tables and the plots.
+5. It writes the results table and job log, saves the predictions to Postgres, deletes the raw
+   upload and emails "results are ready".
+6. The user downloads everything in `results/` as a zip encrypted with a password they choose.
+7. Every night, `beat` triggers the cleanup: files of jobs older than 30 days are deleted.
+
+**Run it**
+- Shared server (what runs at ICM): `cp .env.example .env`, edit it, then `./localDeployICM.sh`.
+- Laptop: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build`.
+- Production on Arbutus: see [DEPLOYMENT.md](DEPLOYMENT.md).
+
+**Test it**
+- Unit tests: `tests/run_unit_tests.sh` (worker) and `tests/run_backend_unit_tests.sh` (backend).
+- API checks on an isolated stack: `tests/run_all.sh`.
+- 12 simulated users in headless browsers: `tests/e2e/run.sh` (report in `tests/e2e/.work/out/report.md`).
+
+More: [DEPLOYMENT.md](DEPLOYMENT.md) (setup, configuration, operations), [TESTING.md](TESTING.md),
+[DATABASE.md](DATABASE.md) (tables and migrations), `ops/usage_stats.sql` (usage report).

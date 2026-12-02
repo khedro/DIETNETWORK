@@ -67,9 +67,6 @@ class Settings:
     smtp_use_starttls: bool = _bool("SMTP_USE_STARTTLS", "true")
     app_name: str = os.environ.get("APP_NAME", "Diet Network Ancestry Platform")
 
-    # --- Parallelism for the 15-model ensemble ---
-    ensemble_workers: int = int(os.environ.get("ENSEMBLE_WORKERS", "1"))
-
     # CPU threads each job's inference.py may use (OMP_NUM_THREADS/MKL_NUM_THREADS
     # passed to infer.sh). PyTorch otherwise starts one thread per core in every
     # job, so 9 concurrent jobs on 128 cores ran ~1150 threads: none of them

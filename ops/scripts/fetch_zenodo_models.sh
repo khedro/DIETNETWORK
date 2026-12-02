@@ -2,7 +2,7 @@
 # Downloads the pretrained Diet Network weights + SNP files from Zenodo
 # record 16943452 (DN_MODELS/ and DN_SNPS/) and the 1KGP reference used by
 # infer.sh's quality-control step (1KGP/) ONCE, at worker image build time.
-# Never call this at request/runtime -- see deployPlan.md point 5.
+# Never call this at request/runtime.
 #
 # Usage: PARTITION_FILE=<1KGP fold partition .npz> fetch_zenodo_models.sh <dest_dir>
 set -euo pipefail

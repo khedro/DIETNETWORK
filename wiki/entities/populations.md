@@ -2,14 +2,14 @@
 title: The 24 output populations
 type: entity
 sources: [paper, code]
-updated: 2026-09-28
+updated: 2026-12-02
 ---
 
 # The 24 output populations
 
 The model's output classes: the 26 1KGP populations with CEU+GBR and ITU+STU merged
 (Paper p.1463). Listed in the class-index order used by
-[inference_combine_results.py:9-13](../../Dietnet_inference/inference_combine_results.py#L9-L13).
+[population_config.py:6-10](../../Dietnet_inference/population_config.py#L6-L10).
 
 | # | Code | Superpopulation | Notes from the paper |
 |---|---|---|---|

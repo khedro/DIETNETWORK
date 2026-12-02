@@ -3,21 +3,20 @@
 This repo now contains, in addition to the original Diet Network model code
 (`Dietnet_inference/`, `Dietnet_train_and_evaluate/`), a full web platform
 that lets registered users upload genotype data and get ancestry
-predictions from the pretrained inference ensemble. It implements
-[deployPlan.md](deployPlan.md). Layout:
+predictions from the pretrained inference ensemble. Layout:
 
 ```
 backend/    FastAPI: auth, email verification, CAPTCHA, upload intake, job API, SMTP
 worker/     Celery worker: VCF/bgen -> PLINK -> infer.sh -> parse, + 30-day cleanup task
 frontend/   SvelteKit: signup/login, drag-and-drop upload, job dashboard, results view
 infra/      Pulumi (Python) program that provisions the stack on Arbutus (OpenStack)
-ops/        Zenodo model-file fetch script, systemd-timer alternative to Celery beat
+ops/        Zenodo model-file fetch script, 1KGP fold partition, usage-statistics SQL
 docker-compose.yml, Caddyfile          the runtime stack (Caddy/TLS, frontend, backend,
                                         worker, beat, Postgres, Redis) -- used as-is,
                                         with no overlay, for the Arbutus deploy below
 docker-compose.dev.yml                 overlay for a laptop: drops Caddy/TLS, adds MailHog
 docker-compose.local-test.yml,
-localDeployICM                         overlay + launcher for smoke-testing the real
+localDeployICM.sh                      overlay + launcher for smoke-testing the real
                                         Caddy/TLS topology on a shared non-Arbutus server
 ```
 
@@ -39,30 +38,29 @@ structured so it can move to its own instance later (Redis/Postgres URLs
 are already environment-driven) without any code changes — only the
 `internal` OpenStack security group and those two env vars would change.
 
-## Critical facts about the model this platform builds on
+## How the platform runs the model
 
-See `deployPlan.md` for the full list; the two that shape the code the
-most:
+The worker never changes the model code; it prepares the upload, then calls
+`Dietnet_inference/infer.sh` with seven arguments
+(`<plink> <code dir> <model files dir> <PLINK prefix> <output name> 5 3`,
+i.e. 5 folds x 3 repeats = 15 models). See `run_infer` in
+`worker/worker/pipeline.py`.
 
-- The real `infer.sh` argument order is `<plink_path> <dietnet_code_path>
-  <dietnet_files_path> <plink_test_prefix> <output_name>` — the README's
-  order is wrong. `worker/worker/pipeline.py::run_infer` uses the verified
-  order.
-- Predictions with SNP overlap under 1000 are unreliable. Rather than just
-  flagging this after the fact, `worker/worker/tasks.py` runs a fast
-  pre-flight pass (`pipeline.check_snp_overlap`) right after PLINK
-  conversion and rejects the job *before* the 15-model ensemble runs,
-  reusing the same `--extract dietnet_snps.txt` step `infer.sh` performs
-  internally. A completed job's overlap is still stored on the job row
-  (`is_reliable`) and surfaced on the job detail page and completion email,
-  but it's now guaranteed to already be above the threshold.
-- Same pre-flight pass also checks allele harmonization
-  (`pipeline.check_allele_harmonization`) against `DN_SNPS/dummy.bim` (the
-  reference-allele PLINK set `infer.sh` merges against) and the sample
-  count against `MAX_SAMPLES`, rejecting before inference if either the
-  alleles look systematically swapped/strand-flipped or the file is over
-  10k samples. See the pre-flight checks in `worker/worker/tasks.py` for
-  all four (upload-size, sample-count, SNP-overlap, allele-harmonization).
+- **Pre-flight checks**, before any model runs: upload size (backend,
+  `MAX_UPLOAD_MB`), then in `worker/worker/tasks.py` at most `MAX_SAMPLES` samples, at least 1,000 of the panel's
+  229,986 SNPs, and alleles matching the panel (at most 5 % swapped or
+  strand-flipped). A failed check ends the job with a plain message.
+- **Quality check inside `infer.sh`:** the 15 models are scored on the 1000
+  Genomes samples each one never trained on (fold partition in
+  `ops/dietnet_1kgp/`), using only the SNPs the upload shares with the panel.
+  Below 95 % mean continent accuracy the job stops and the user is told the
+  accuracy reached.
+- **Outputs** in the job's `results/` folder, all shipped in the encrypted
+  zip: the platform's results table and job log, `infer.sh`'s predictions
+  tables and SNP lists, and two bar plots and two PCA plots.
+- **CPU threads:** each job's PyTorch is capped at
+  `INFERENCE_THREADS` (default: cores / `CELERY_WORKER_CONCURRENCY`), so 9
+  jobs at once don't fight over the CPU.
 
 ## Local development
 
@@ -84,13 +82,6 @@ files from Zenodo on first build (`ops/scripts/fetch_zenodo_models.sh`) —
 expect the first `docker compose build worker` to take a while; it is not
 repeated on every job.
 
-Note: the frontend, worker, and infra pieces were authored but not
-`npm install`/`pulumi up`-verified in this environment (no network access
-during generation) — run `npm install` in `frontend/` and `pip install -r
-requirements.txt` in `infra/` as your first step, and treat first-run
-build errors as the normal "wire up a fresh scaffold" pass, not a sign of
-a deeper design problem.
-
 **Where this differs from Compute Canada:** the `caddy` container doesn't
 run at all here (`profiles: ["disabled-in-dev"]`), so there's no TLS
 reverse proxy and no single origin — frontend and backend are two
@@ -104,14 +95,14 @@ Arbutus.
 
 ```bash
 cp .env.example .env   # edit POSTGRES_PASSWORD/JWT_SECRET/SMTP_HOST at minimum
-./localDeployICM
+./localDeployICM.sh
 ```
 
 This is the middle ground between the dev overlay above and a real
 Arbutus deploy: it runs `docker-compose.yml` with the
 `docker-compose.local-test.yml` overlay
 (`docker compose -f docker-compose.yml -f docker-compose.local-test.yml up --build -d`,
-which is what [localDeployICM](localDeployICM) wraps), keeping the **real
+which is what [localDeployICM.sh](localDeployICM.sh) wraps), keeping the **real
 production topology** — Caddy terminating TLS in front of
 frontend+backend, Postgres/Redis reachable only on the internal network —
 instead of dropping it like the dev overlay does. It exists for testing
@@ -127,7 +118,7 @@ vs 80/443), the self-signed Caddy-internal cert (vs a real Let's Encrypt
 cert — see the Caddyfile's ACME email/domain handling), MailHog instead of
 a real SMTP relay, and CAPTCHA disabled. The container topology itself —
 which services exist and how they talk to each other — is identical to
-Arbutus. Tear down with `./localDeployICM down`.
+Arbutus. Tear down with `./localDeployICM.sh down`.
 
 ## Deploying to Arbutus with Pulumi
 
@@ -191,28 +182,18 @@ Nothing sensitive is ever committed — `.env`, `clouds.yaml`, and
 `Pulumi.<stack>.yaml` are all gitignored; only the `.example` templates
 are tracked.
 
-## Concurrency caps (single-VM disk headroom)
-
-The base volume is provisioned at a fixed size (`volumeSizeGb`, default
-150GB above but tunable, and the original design point was a 10GB
-instance) shared by uploads, in-flight processing, and downloaded results,
-so two independent caps keep concurrent activity from overrunning it:
+## Concurrency and restarts
 
 - **Processing** — `CELERY_WORKER_CONCURRENCY` (default 9) caps how many
-  `run_inference_job` tasks run at once; the rest sit in the already-FCFS
-  Redis/Celery queue (`worker/Dockerfile`'s CMD reads it at container
-  start). The queue-position shown on the job detail page and the
-  job-started email (`worker/worker/email.py`) are the user-facing side of
-  this. The Diet Network ensemble is CPU-only (`deployPlan.md`), so this is
-  as much a CPU-contention knob as a disk one — tune it against measured
-  load on your `flavorName`, not just the disk math.
-- **Downloads** — `MAX_CONCURRENT_DOWNLOADS` (default 9) caps simultaneous
-  result-zip builds/streams (`backend/app/concurrency.py`, a Redis-backed
-  sliding-window semaphore). A completed job's results sit on disk
-  regardless of the processing cap above, so this is a separate limit, not
-  the same 9 jobs. The 10th+ concurrent downloader gets a 429 asking them
-  to retry shortly, rather than an email — a zip build/stream is seconds,
-  not the multi-minute wait the processing queue can involve.
+  jobs run at once; the rest wait in the first-come-first-served Redis
+  queue. The job page shows the queue position, and the "job started" email
+  (`worker/worker/email.py`) tells users when theirs begins.
+- **Restarts** — Redis keeps no queue on disk. When the worker starts it
+  marks jobs that were running as failed ("interrupted by a platform
+  restart, please upload again") and sends queued jobs again
+  (`recover_interrupted_jobs` in `worker/worker/tasks.py`). Redeploy when no
+  job is running if you can: check with
+  `docker compose exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select status, count(*) from jobs group by status"`.
 
 ## Scaling the worker off the web VM
 
@@ -224,9 +205,8 @@ hosts. No application code changes are required.
 
 ## Open items flagged for the PI / project owner
 
-These were called out in `deployPlan.md`'s "Confirm before building"
-section. The build above uses documented defaults so nothing is blocked,
-but these should be confirmed before going live:
+The build above uses documented defaults so nothing is blocked, but these
+should be confirmed before going live:
 
 1. **Arbutus project/quota + domain name.** Defaults assume a fresh
    project and a self-signed cert on the floating IP if no `domain` is

@@ -1,8 +1,6 @@
 """
 Scheduled 30-day retention sweep (Celery beat task; see celery_app.py for
-the daily schedule). A systemd-timer equivalent that calls this same task
-via `celery call` is provided in ops/scripts/cleanup_timer/ for operators
-who prefer not to run Celery beat.
+the daily schedule).
 
 The DB `created_at` timestamp is the source of truth for age, never
 filesystem mtime (mtimes can be reset by copies/backups).

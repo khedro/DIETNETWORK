@@ -2,7 +2,7 @@
 title: Missing-SNP handling (mean imputation, standardization, rescaling)
 type: concept
 sources: [paper, code]
-updated: 2026-09-28
+updated: 2026-12-02
 ---
 
 # Missing-SNP handling
@@ -15,15 +15,15 @@ network sees inputs on roughly the same scale as in training (Paper p.1464, Meth
 
 1. **Fill to the full SNP set.** `infer.sh` merges the query with a one-sample dummy
    PLINK file holding every training SNP (`--merge-mode 5`), then drops the dummy.
-   Absent SNPs become missing ([infer.sh:39-59](../../Dietnet_inference/infer.sh#L39-L59)).
-2. **Encode missing as -1** in the HDF5 ([inference_dataset.py:79-83](../../Dietnet_inference/inference_dataset.py#L79-L83)).
+   Absent SNPs become missing ([infer.sh:125-148](../../Dietnet_inference/infer.sh#L125-L148)).
+2. **Encode missing as -1** in the HDF5 ([create_user_hdf5.py:79-81](../../Dietnet_inference/create_user_hdf5.py#L79-L81)).
 3. **Mean-impute.** Replace -1 with the training-fold mean of that SNP
-   ([inference.py:188-191](../../Dietnet_inference/inference.py#L188-L191);
+   ([inference.py:266-269](../../Dietnet_inference/inference.py#L266-L269);
    training: [dataset_utils.py:184-191](../../Dietnet_train_and_evaluate/helpers/dataset_utils.py#L184-L191)).
 4. **Standardize** with training-fold mean and SD. Imputed values become exactly 0.
 5. **Rescale** all values by `scale = n_training_snps / n_overlapping_snps`
-   ([infer.sh:62](../../Dietnet_inference/infer.sh#L62),
-   [inference.py:197](../../Dietnet_inference/inference.py#L197)). Zeros stay zero, so
+   ([infer.sh:151](../../Dietnet_inference/infer.sh#L151),
+   [inference.py:275](../../Dietnet_inference/inference.py#L275)). Zeros stay zero, so
    only observed SNPs are boosted. This keeps the fat-layer pre-activation at a similar
    magnitude, the same way dropout's 1/(1-p) rescaling does in training.
 
@@ -47,9 +47,11 @@ class under ambiguity (Paper p.1473, Figs. S5, S12). See [F_ST](fst.md) for why.
 
 ## Platform guardrail
 
-The web worker refuses jobs with fewer than 1,000 overlapping SNPs, the threshold
-that `infer.sh` itself prints as a warning ([infer.sh:131](../../Dietnet_inference/infer.sh#L131);
-[worker pipeline](../code/worker-pipeline.md)).
+The web worker refuses jobs with fewer than 1,000 overlapping SNPs
+([worker pipeline](../code/worker-pipeline.md)). `infer.sh` then checks the overlap
+directly: it scores the 15 models on the 1KGP samples they never trained on, with the
+same missing-SNP handling applied to the SNPs the query lacks, and stops below 95 %
+mean continent accuracy ([inference pipeline](../code/inference-pipeline.md), stage 4).
 
 ## See also
 - [Input dropout](input-dropout.md)

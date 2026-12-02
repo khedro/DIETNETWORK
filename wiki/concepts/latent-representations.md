@@ -2,7 +2,7 @@
 title: Latent representations (last hidden layer)
 type: concept
 sources: [paper, code]
-updated: 2026-09-28
+updated: 2026-12-02
 ---
 
 # Latent representations
@@ -31,10 +31,13 @@ populations, including people from populations the model was never trained on
 
 ## In the code
 
-- `inference.py` saves `last_hidden_layer` (n_samples × 100) in each
-  `*_model{fold}_{rep}_infered.npz` ([inference.py:213-224](../../Dietnet_inference/inference.py#L213-L224)).
-- No script in the inference directory performs the PCA/projection. It has to be done
-  downstream (unverified: the training directory may contain one).
+- `inference.py` saves `last_hidden_layer` (n_samples × 100) in each model's `.npz`
+  ([inference.py:298](../../Dietnet_inference/inference.py#L298)).
+- [hidden_layer_pca.py](../../Dietnet_inference/hidden_layer_pca.py) concatenates the 15
+  models' last hidden layers, fits a 2-component PCA on the 2,322 1KGP samples and
+  projects the query samples onto it. Output: `*_representation_pop.png` and
+  `*_representation_continent.png` ([inference pipeline](../code/inference-pipeline.md), stage 10).
+  The `.npz` files are deleted at the end of `infer.sh`.
 
 ## See also
 - [15-model ensemble](ensemble.md)

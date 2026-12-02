@@ -147,3 +147,29 @@ diagnostics) and `e54b406` (PLINK on the homepage, usage statistics).
   fcfs-queue test bug) and code/usage-statistics. index and overview updated.
 Not changed: the Node 22 frontend/Dockerfile edit is uncommitted, so no page claims
 it yet.
+
+## [2026-12-02] lint | stale architecture after the QC pipeline and the platform cleanup
+Code changes ingested: Camille's `infer.sh` (1KGP quality check, vote tables, bar and PCA
+plots, 7 arguments; HussinLab PR #2), the platform fixes (thread cap, restart recovery,
+sliding session, one-active-job index, download cap and unused settings removed,
+`refresh_tokens` dropped, `deployPlan.md` deleted, binaries moved to `docs/`), and the
+rewritten README "Web platform" section, DEPLOYMENT.md and TESTING.md.
+- code/inference-pipeline: rewritten for the current `infer.sh` (11 stages, new scripts,
+  `1KGP/` inputs, two consensus cut-offs, CPU cost).
+- code/worker-pipeline: 7-argument `run_infer`, quality-check stop, thread cap, job claim,
+  monomorphic-allele fill, new "Restarts" section; systemd and `ENSEMBLE_WORKERS` notes and
+  stale line anchors removed.
+- code/web-platform: download-semaphore link and component text removed; `infer.sh` trace
+  redrawn; sliding session; `ops/` contents; deployPlan references removed.
+- code/testing: rewritten (current suites, browser simulation, 181/181 runs); the
+  fcfs-queue test and its known bug are gone with the test.
+- code/deployment: migration head `7e2a91c4d5b8`, restart note, deployed state 2026-12-02.
+- concepts (ensemble, missing-SNP handling, harmonized SNP set, latent representations,
+  architecture, SNP embedding) and entities/populations: code anchors moved to the current
+  files; latent-space PCA now exists; `infer.sh` no longer prints the < 1000 SNP warning.
+- analysis/spec-status: 1KGP statistics, 1KGP reference, accuracy in the log, bar plot and
+  PCA now done; consensus row partial (12 vs 14); suggested order rewritten.
+- analysis/paper-vs-code: README usage now matches; resolved doc errors removed.
+- sources/repo-docs: deployPlan.md section removed; TESTING.md and README entries rewritten.
+- Paths: publication and specification moved to `docs/` (schema, publication, spec-status).
+Older log entries are left as written; they describe the repo as it was on their date.

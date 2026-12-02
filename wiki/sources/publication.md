@@ -10,7 +10,7 @@ updated: 2026-09-28
 Rochefort-Boulanger, Scicluna, Poujol, Grenier, Carrier, Lemieux & Hussin (2026).
 *A transparent and generalizable deep-learning framework for genomic ancestry
 prediction.* The American Journal of Human Genetics 113, 1461–1477.
-doi:10.1016/j.ajhg.2026.06.003. Raw file: [DIETNETWORK_Publication.pdf](../../DIETNETWORK_Publication.pdf) (immutable).
+doi:10.1016/j.ajhg.2026.06.003. Raw file: [DIETNETWORK_Publication.pdf](../../docs/DIETNETWORK_Publication.pdf) (immutable).
 
 The paper adapts the Diet Network to predict genetic ancestry (24 1KGP
 populations) from unphased SNP genotypes. It shows the models generalize to three

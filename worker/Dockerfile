@@ -1,6 +1,6 @@
 # Worker image: CPU-only inference. torch==2.10.0 is pinned in
 # dietnet_infer_python3115_requirements.txt; we install the CPU wheel
-# explicitly (no CUDA, no GPU quota needed -- see deployPlan.md point 2).
+# explicitly (no CUDA, no GPU quota needed).
 FROM python:3.11.5-slim
 
 ARG DEBIAN_FRONTEND=noninteractive

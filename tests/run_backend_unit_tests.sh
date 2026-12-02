@@ -17,5 +17,6 @@ fi
 
 docker run --rm \
     -v "$(pwd)/backend/tests:/app/tests:ro" \
+    -v "$(pwd)/worker/worker/db.py:/app/worker_db.py:ro" \
     --entrypoint bash \
     "$IMAGE" -c "pip install --quiet --no-cache-dir pytest && cd /app && python -m pytest tests -v -p no:cacheprovider"

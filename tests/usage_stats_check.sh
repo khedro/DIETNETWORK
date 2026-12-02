@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 JOB_ID="$1"
 EXPECTED_SAMPLES="${2:-2504}"
-PROJECT=dietnet-test
+PROJECT="${TEST_PROJECT:-dietnet-test}"
 ENV_FILE=tests/.env.test
 # shellcheck disable=SC1090
 source "$ENV_FILE"

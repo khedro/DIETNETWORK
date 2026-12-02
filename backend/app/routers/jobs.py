@@ -8,8 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from app.concurrency import acquire_download_slot, release_download_slot
-from app.config import get_settings
 from app.database import get_db
 from app.deps import client_ip, get_current_verified_user
 from app.models import AuditLog, Job, JobStatus, User
@@ -17,7 +15,6 @@ from app.results_zip import build_encrypted_zip
 from app.schemas import DownloadRequest, JobDetailOut, JobOut
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
-settings = get_settings()
 
 
 async def _get_owned_job(job_id: str, user: User, db: AsyncSession) -> Job:
@@ -60,26 +57,15 @@ async def download_results(
     request_ip: str = Depends(client_ip),
     db: AsyncSession = Depends(get_db),
 ):
-    """Streams every result file (results table, job log, predictions, SNP
-    overlap lists, hdf5 dataset, per-model .npz) as an AES-256 encrypted zip
-    under the password the user supplies. POST so the password travels in
-    the request body, never in a URL or access log. The password is not
-    stored anywhere."""
+    """Sends every file in the job's results folder (results table, job log,
+    predictions tables, SNP lists, bar and PCA plots; a few MB) as an AES-256
+    encrypted zip under the password the user supplies. POST so the password
+    travels in the request body, never in a URL or access log. The password
+    is not stored anywhere."""
     job = await _get_owned_job(job_id, user, db)
     results_dir = job.results_path and os.path.dirname(job.results_path)
     if not results_dir or not os.path.isdir(results_dir):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Results are not available for this job")
-
-    # Held from here until the temp zip is removed below -- that's the
-    # window the extra disk usage actually exists for, not just the build
-    # step. See app/concurrency.py.
-    slot = await acquire_download_slot()
-    if slot is None:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            f"Too many concurrent downloads right now (limit {settings.max_concurrent_downloads}). "
-            "Please try again in a moment.",
-        )
 
     fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(fd)
@@ -89,16 +75,11 @@ async def download_results(
         await db.commit()
     except Exception:
         os.remove(tmp_path)
-        await release_download_slot(slot)
         raise
-
-    async def _cleanup() -> None:
-        os.remove(tmp_path)
-        await release_download_slot(slot)
 
     return FileResponse(
         tmp_path,
         media_type="application/zip",
         filename=f"{job_id}_dietnet_results.zip",
-        background=BackgroundTask(_cleanup),
+        background=BackgroundTask(os.remove, tmp_path),
     )

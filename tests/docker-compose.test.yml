@@ -15,10 +15,10 @@
 services:
   backend:
     ports:
-      - "18000:8000"
+      - "${TEST_API_PORT:-18000}:8000"
 
   mailhog:
     image: mailhog/mailhog
     networks: [internal] # backend/worker reach it as `mailhog:1025`; humans/scripts read it via the API below
     ports:
-      - "18025:8025" # web UI + REST API (tests/lib.py polls this for verification/notification emails)
+      - "${TEST_MAIL_PORT:-18025}:8025" # web UI + REST API (tests/lib.py polls this for verification/notification emails)

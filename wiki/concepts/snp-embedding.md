@@ -2,7 +2,7 @@
 title: SNP embedding (per-population genotype frequencies)
 type: concept
 sources: [paper, code]
-updated: 2026-09-28
+updated: 2026-12-02
 ---
 
 # SNP embedding
@@ -24,7 +24,7 @@ frequencies per population in the training set").
   shape `(folds, n_snps, 72)`.
 - At load time the embedding is L2-normalized per column over the SNP axis
   ([model.py:293-294](../../Dietnet_train_and_evaluate/helpers/model.py#L293-L294)); the same
-  happens in [inference.py:141-143](../../Dietnet_inference/inference.py#L141-L143).
+  happens in [inference.py:219-221](../../Dietnet_inference/inference.py#L219-L221).
 - Released artifact: `DN_MODELS/snps_emb_model{fold}.npz` (one per fold, shared by
   that fold's 3 repeats), fetched from Zenodo.
 

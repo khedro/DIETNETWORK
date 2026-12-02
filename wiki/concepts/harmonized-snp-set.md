@@ -2,7 +2,7 @@
 title: Harmonized SNP set (229,986 SNPs)
 type: concept
 sources: [paper, code]
-updated: 2026-09-28
+updated: 2026-12-02
 ---
 
 # Harmonized SNP set
@@ -29,7 +29,8 @@ Overlap in other cohorts: AoU 204,667; CaG Omni 170,538; CaG Axiom 55,250 (Paper
 ## In the code
 
 - `DN_SNPS/dietnet_snps.txt` — the SNP IDs; `infer.sh` extracts these from a query
-  ([infer.sh:20-25](../../Dietnet_inference/infer.sh#L20-L25)).
+  ([infer.sh:54-60](../../Dietnet_inference/infer.sh#L54-L60)), after rewriting the query's IDs
+  from its alleles ([infer.sh:35-52](../../Dietnet_inference/infer.sh#L35-L52)).
 - `DN_SNPS/dummy.{bed,bim,fam}` — one 1KGP sample carrying all SNPs with the panel's
   canonical A1/A2; used to fill missing SNPs and, in the platform, to check allele
   harmonization ([pipeline.py:251-289](../../worker/worker/pipeline.py#L251-L289)).

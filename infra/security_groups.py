@@ -1,5 +1,5 @@
 """
-Least-privilege security groups (deployPlan.md 'Security groups'):
+Least-privilege security groups:
   - 443 and 80 open to the world (80 only for ACME HTTP-01 / redirect).
   - 22 restricted to the admin CIDR only.
   - Postgres/Redis: no ingress from outside; only reachable within the
@@ -9,7 +9,7 @@ Note: in the current single-VM topology, docker-compose already keeps
 Postgres/Redis unbound from the host (no -p flag), so no packet for 5432
 or 6432 ever reaches the OpenStack network layer regardless of this group.
 The `internal` security group is what will matter once the worker moves
-to its own instance (deployPlan.md's "no code changes" scaling path) --
+to its own instance (the "no code changes" scaling path in DEPLOYMENT.md) --
 at that point Postgres/Redis get real host-bound ports and this group is
 the only thing standing between them and the internet.
 """

@@ -2,14 +2,14 @@
 title: Web platform (backend, frontend, data governance)
 type: code
 sources: [code]
-updated: 2026-10-30
+updated: 2026-12-02
 ---
 
 # Web platform
 
 Inference-as-a-service on top of the released ensemble: users register, upload
-VCF/bgen/PLINK, and get predictions. It **never trains**. Specified in
-[deployPlan.md](../../deployPlan.md) and documented in [DEPLOYMENT.md](../../DEPLOYMENT.md).
+VCF/bgen/PLINK, and get predictions. It **never trains**. Documented in the
+README's "Web platform" section and [DEPLOYMENT.md](../../DEPLOYMENT.md).
 Branch `webPlatform`.
 
 ## Topology
@@ -99,7 +99,7 @@ service's native protocol, not REST calls between containers:
 | Browser → Caddy → frontend | HTTP (serves the built SvelteKit app; everything not matching `/api/*`) |
 | frontend → backend | **No such link.** Two independent upstreams behind Caddy, never talk to each other. |
 | backend → worker | **Not HTTP.** `celery_app.send_task(...)` pushes a message (task name + job ID) onto Redis; the worker dequeues it. No FastAPI on either side. |
-| backend → redis (downloads) | A Lua `EVAL` on a sorted set ([concurrency.py](../../backend/app/concurrency.py)): atomically drops expired slots, counts, and takes a slot if fewer than `MAX_CONCURRENT_DOWNLOADS` = 9 are in use. Slots expire after 600 s. |
+| backend → redis (login) | Failed-login counters per email and per IP ([rate_limit.py](../../backend/app/rate_limit.py)). |
 | backend ↔ worker (files) | **Not a network link.** The same host folder is bind-mounted at `/data` in backend, worker and beat. backend writes the upload to `/data/<user>/<job>/raw`; worker reads it and writes `results/`; backend later zips `results/`. The queue message never carries the file. |
 | beat → worker | **Not direct at all.** `beat` only pushes a scheduled task message onto Redis once a day; `worker` (subscribed to the same `maintenance` queue) dequeues and runs it. |
 | backend/worker → postgres | SQL (asyncpg from backend, psycopg2 from worker — different drivers, same DB). `beat` never connects to postgres. |
@@ -146,23 +146,23 @@ container — no further network hop until the final SQL commit / SMTP send back
                      subprocess.run(["bash", "infer.sh", ...])  ← pipeline.run_infer()
                                                    │
                                     ┌──────────────▼──────────────┐
-                                    │        infer.sh               │
-                                    │  1. plink --extract dietnet   │
-                                    │     SNPs, --real-ref-alleles  │
-                                    │  2. plink --bmerge dummy      │
-                                    │     sample (fills missing     │
-                                    │     SNPs so shape matches)    │
-                                    │  3. plink --recode A          │
-                                    │     (additive 0/1/2 dosage)   │
-                                    │  4. inference_dataset.py      │
-                                    │     → one .hdf5               │
-                                    │  5. for fold in 1..5:         │
-                                    │       for rep in 1..3:        │
-                                    │         inference.py           │
-                                    │         (15 python procs,     │
-                                    │          sequential)          │
-                                    │  6. inference_combine_results │
-                                    │     .py → predictions.txt     │
+                                    │  infer.sh ... 5 3             │
+                                    │  (OMP_NUM_THREADS=14)         │
+                                    │  1. rewrite SNP IDs, plink    │
+                                    │     --extract dietnet SNPs    │
+                                    │  2. quality check: 15 ×       │
+                                    │     inference.py on 1KGP test │
+                                    │     folds; < 95 % → exit 1    │
+                                    │  3. plink --bmerge dummy,     │
+                                    │     --missing, --recode A     │
+                                    │  4. create_user_hdf5.py       │
+                                    │  5. 15 × inference.py         │
+                                    │     (5 folds × 3 repeats)     │
+                                    │  6. compile_user_results.py   │
+                                    │     → tables + bar plots      │
+                                    │  7. 15 × inference.py on all  │
+                                    │     1KGP + hidden_layer_pca   │
+                                    │     → 2 PCA plots             │
                                     └───────────────────────────────┘
                                                    │
                                     back in tasks.py: build_results_table,
@@ -178,13 +178,13 @@ for the full guardrail list and `infer.sh` argument/output details.
 
 | Dir | Role |
 |---|---|
-| `backend/` | FastAPI on uvicorn. Routers `auth`, `uploads`, `jobs` ([main.py](../../backend/app/main.py)); `/health`; Alembic owns the schema ([DATABASE.md](../../DATABASE.md)); `concurrency.py` = Redis sliding-window cap on result downloads (429 above `MAX_CONCURRENT_DOWNLOADS` = 9). Uploads are refused with `409` while the user has a queued or running job ([uploads.py:92](../../backend/app/routers/uploads.py#L92)). Downloads are `POST /jobs/{id}/download` with a user-chosen password (8–128 chars); [results_zip.py](../../backend/app/results_zip.py) streams an AES-256 zip (pyzipper) of `results/`. The old unencrypted `GET` returns `405` |
+| `backend/` | FastAPI on uvicorn. Routers `auth`, `uploads`, `jobs` ([main.py](../../backend/app/main.py)); `/health`; Alembic owns the schema ([DATABASE.md](../../DATABASE.md)). Login is a 30-minute cookie renewed while the user is active ([deps.py](../../backend/app/deps.py)). Uploads are refused with `409` while the user has a queued or running job (checked in [uploads.py](../../backend/app/routers/uploads.py), enforced by a unique index). Downloads are `POST /jobs/{id}/download` with a user-chosen password (8–128 chars); [results_zip.py](../../backend/app/results_zip.py) streams an AES-256 zip (pyzipper) of `results/`. The old unencrypted `GET` returns `405` |
 | `worker/` | Celery tasks: [worker pipeline](worker-pipeline.md), cleanup, emails. `CELERY_WORKER_CONCURRENCY` = 9 |
-| `frontend/` | SvelteKit (Node adapter, port 3000; pages server-rendered, no server-side data loading): signup/login with Turnstile CAPTCHA, drag-and-drop upload (VCF, bgen, PLINK; the homepage lists all three since `e54b406`), job dashboard with queue position, job page with overlap warning and the password form for the encrypted download. The predictions table is **not** shown in the UI; it is in the zip and in `GET /jobs/{id}` |
+| `frontend/` | SvelteKit (Node adapter, port 3000; pages server-rendered, no server-side data loading): signup/login with Turnstile CAPTCHA, drag-and-drop upload (VCF, bgen, PLINK), job dashboard with queue position, job page with overlap warning and the password form for the encrypted download. The predictions table is **not** shown in the UI; it is in the zip and in `GET /jobs/{id}` |
 | `infra/` | Pulumi (Python, OpenStack): network, security groups, encrypted Cinder volume, VM, cloud-init |
-| `ops/` | `fetch_zenodo_models.sh` (models baked into the worker image at build time), systemd-timer cleanup, [usage_stats.sql](../../ops/usage_stats.sql) ([usage statistics](usage-statistics.md)) |
+| `ops/` | `fetch_zenodo_models.sh` (model files and 1KGP reference baked into the worker image at build time), `dietnet_1kgp/` (training fold partition), [usage_stats.sql](../../ops/usage_stats.sql) ([usage statistics](usage-statistics.md)) |
 
-## Security and governance (from deployPlan)
+## Security and governance
 
 argon2id passwords; email verification before login or upload; server-side CAPTCHA
 plus login rate limiting; consent checkbox; TLS; encrypted-at-rest volume; raw

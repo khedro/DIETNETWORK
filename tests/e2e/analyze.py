@@ -335,9 +335,8 @@ w("")
 w("## Downloads")
 w("")
 all_attempts = [a for rec in users.values() for job in rec.get("jobs", []) for a in job.get("downloadAttempts", [])]
-refused = sum(a["status"] == 429 for a in all_attempts)
 ok_dl = [a["seconds"] for a in all_attempts if a["status"] == 200]
-w(f"- {len(ok_dl)} succeeded (expected {done_jobs}); {refused} attempt(s) refused with 429 (the 9-at-once limit) and retried.")
+w(f"- {len(ok_dl)} succeeded (expected {done_jobs}), all at the same moment.")
 check(len(ok_dl) == done_jobs, f"every successful job downloaded ({len(ok_dl)}/{done_jobs})")
 if ok_dl:
     w(f"- Successful download time: median {statistics.median(ok_dl):.1f} s, max {max(ok_dl):.1f} s.")

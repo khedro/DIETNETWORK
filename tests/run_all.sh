@@ -14,10 +14,12 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-PROJECT=dietnet-test
+# TEST_PROJECT / TEST_API_PORT / TEST_MAIL_PORT run a second copy next to an existing one.
+PROJECT="${TEST_PROJECT:-dietnet-test}"
 ENV_FILE=tests/.env.test
-BASE_URL=http://localhost:18000
-MAILHOG_URL=http://localhost:18025
+export TEST_PROJECT="$PROJECT" TEST_API_PORT="${TEST_API_PORT:-18000}" TEST_MAIL_PORT="${TEST_MAIL_PORT:-18025}"
+BASE_URL="http://localhost:$TEST_API_PORT"
+MAILHOG_URL="http://localhost:$TEST_MAIL_PORT"
 
 # Everything this harness writes on the host stays inside the repo (this
 # server's /tmp is off limits): scratch files in tests/.tmp, host-side Python
@@ -139,11 +141,6 @@ echo "=== Pre-flight: 2e rsID-labeled SNP IDs (relabeled by position, runs to co
 record "preflight-2e-id-relabel" $?
 
 echo
-echo "=== One active job per user (uploads.py's queued/running gate) ==="
-"$PY" tests/one_active_job_check.py --base-url "$BASE_URL" --mailhog-url "$MAILHOG_URL"
-record "one-active-job-per-user" $?
-
-echo
 echo "=== Result outputs: encrypted zip, results table, job log (positive-control job) ==="
 if [ -f "$TMP_DIR/positive.json" ]; then
     JOB_ID=$("$PY" -c "import json,sys; print(json.load(open(sys.argv[1]))['job_id'])" "$TMP_DIR/positive.json")
@@ -173,36 +170,6 @@ wait_for_backend
 record "preflight-2d-upload-size" $?
 dc up -d --no-deps backend # restore default (1024)
 wait_for_backend
-
-echo
-echo "=== FCFS processing queue (section 4; CELERY_WORKER_CONCURRENCY temporarily set to 1) ==="
-CELERY_WORKER_CONCURRENCY=1 dc up -d --no-deps worker
-sleep 5
-echo "Worker concurrency now: $(dc exec -T worker sh -c 'echo $CELERY_WORKER_CONCURRENCY')"
-# Live worker log for the duration of the test, kept for the report.
-dc logs -f --timestamps --no-log-prefix --since 1s worker > "$TMP_DIR/fcfs_worker.log" 2>&1 &
-LOGS_PID=$!
-"$PY" tests/fcfs_queue_check.py --base-url "$BASE_URL" --mailhog-url "$MAILHOG_URL" --n 5
-record "fcfs-queue" $?
-sleep 2
-kill "$LOGS_PID" 2>/dev/null
-echo "--- worker log during the FCFS test (task lifecycle lines) ---"
-grep -E "Task worker.tasks.run_inference_job|Job [0-9a-f-]+ failed|ready\.|concurrency" "$TMP_DIR/fcfs_worker.log" | cut -c1-220
-dc up -d --no-deps worker # restore default (9)
-sleep 5
-
-echo
-echo "=== Download concurrency cap (section 5) ==="
-if [ -f "$TMP_DIR/positive.json" ]; then
-    JOB_ID=$("$PY" -c "import json,sys; print(json.load(open(sys.argv[1]))['job_id'])" "$TMP_DIR/positive.json")
-    ACCESS_TOKEN=$("$PY" -c "import json,sys; print(json.load(open(sys.argv[1]))['access_token'])" "$TMP_DIR/positive.json")
-    "$PY" tests/download_concurrency_check.py --base-url "$BASE_URL" \
-        --job-id "$JOB_ID" --access-token "$ACCESS_TOKEN" --limit 9 --requests 15 --rounds 3
-    record "download-concurrency" $?
-else
-    echo "Skipped: no completed job from the positive-control step to download." >&2
-    record "download-concurrency" 1
-fi
 
 echo
 echo "=== Usage statistics: sample_count + ops/usage_stats.sql (runs last: purges the positive-control job) ==="

@@ -88,7 +88,8 @@ hand whenever a table it touches (`users`, `jobs`) changes shape. This is
 exactly what caused the second incident below — the mirror declared a
 column as generic `String` when the real column is Postgres `uuid`, and the
 two SQLAlchemy setups silently disagreed about what Python type a value
-should come back as.
+should come back as. `backend/tests/test_models_match_worker.py` now fails if the worker
+uses a column the backend model lacks.
 
 ## Past incidents (why the above matters in practice)
 
@@ -140,17 +141,6 @@ Five tables, all defined in `backend/app/models.py` (worker's
 | `used_at` | `timestamptz`, nullable | |
 | `created_at` | `timestamptz` | |
 
-### `refresh_tokens`
-
-| column | type | notes |
-|---|---|---|
-| `id` | `uuid` | PK |
-| `user_id` | `uuid` | FK → `users.id`, `ON DELETE CASCADE` |
-| `token_hash` | `varchar(255)` | unique |
-| `expires_at` | `timestamptz` | |
-| `revoked_at` | `timestamptz`, nullable | |
-| `created_at` | `timestamptz` | |
-
 ### `jobs`
 
 The core table — one row per inference run.
@@ -162,7 +152,7 @@ The core table — one row per inference run.
 | `status` | enum `jobstatus` | `queued` \| `running` \| `done` \| `failed` |
 | `input_type` | enum `inputtype` | `vcf` \| `bgen` \| `plink` |
 | `raw_path` | `varchar(1024)`, nullable | filesystem path to the uploaded genotype file(s); set null after cleanup |
-| `results_path` | `varchar(1024)`, nullable | path to the parsed predictions file |
+| `results_path` | `varchar(1024)`, nullable | a file in the job's `results/` folder (the per-model predictions table); its folder is what gets zipped |
 | `raw_deleted_at` | `timestamptz`, nullable | when the raw upload was purged (see `delete_raw_after_success` / retention) |
 | `snp_overlap_count` | `int`, nullable | SNPs in the upload that overlap the model's reference panel |
 | `snp_overlap_total` | `int`, nullable | reference panel size |
@@ -171,6 +161,8 @@ The core table — one row per inference run.
 | `predictions` | `json`, nullable | `{"rows": [...]}`, per-sample ancestry predictions; cleared by the retention purge |
 | `error_message` | `text`, nullable | sanitized, user-facing only — never a raw traceback (see `worker/tasks.py`) |
 | `created_at` / `started_at` / `completed_at` / `purged_at` | `timestamptz`, nullable except `created_at` | job lifecycle timestamps |
+
+Index `uq_jobs_one_active_per_user`: unique on `user_id` where `status` is `queued` or `running`, so each user has at most one active job.
 
 Filesystem layout for a job's files: `{data_root}/{user_id}/{job_id}/raw/...`
 and `.../results/...` (`data_root` defaults to `/data`, mounted from the

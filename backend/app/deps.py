@@ -1,14 +1,20 @@
-from fastapi import Cookie, Depends, HTTPException, Request, status
+import time
+
+from fastapi import Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.database import get_db
 from app.models import User
-from app.security import decode_access_token
+from app.security import decode_access_token, set_session_cookie
+
+settings = get_settings()
 
 
 async def get_current_user(
     request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     access_token: str | None = Cookie(default=None),
 ) -> User:
@@ -21,13 +27,17 @@ async def get_current_user(
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
 
-    user_id = decode_access_token(token)
-    if not user_id:
+    claims = decode_access_token(token)
+    if not claims:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session")
 
-    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    user = (await db.execute(select(User).where(User.id == claims["sub"]))).scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid session")
+    # Sliding session: renew the cookie once less than half its lifetime is
+    # left, so someone polling a long job's page is not signed out mid-wait.
+    if claims["exp"] - time.time() < settings.access_token_ttl_minutes * 30:
+        set_session_cookie(response, user.id)
     return user
 
 

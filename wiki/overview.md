@@ -2,7 +2,7 @@
 title: Overview
 type: overview
 sources: [paper, code]
-updated: 2026-10-30
+updated: 2026-12-02
 ---
 
 # DIETNETWORK — overview
@@ -42,7 +42,9 @@ in a way that generalizes across biobanks and can be explained.
 
 - Input must be **GRCh38**, with `chr<c>:<pos>:<ref>:<alt>` IDs and alleles harmonized
   to the panel.
-- Fewer than 1,000 overlapping SNPs means the result is unreliable.
+- Fewer than 1,000 overlapping SNPs means the result is unreliable. `infer.sh` also checks
+  each dataset directly: below 95 % continent accuracy on 1KGP with the same SNPs, it stops
+  ([inference pipeline](code/inference-pipeline.md)).
 - There are no North African or West Asian reference populations. Those individuals
   get forced into the nearest labels, often PUR/TSI/IBS.
 - PUR is the model's fallback class.

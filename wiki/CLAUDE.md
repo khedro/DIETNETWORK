@@ -8,7 +8,7 @@ maintains it. This file is the schema: read it before touching any wiki page.
 
 | Layer | Where | Rule |
 |---|---|---|
-| Raw sources | `../DIETNETWORK_Publication.pdf` (the theory), the repo's code and docs | **Immutable.** Never edit the PDF. Never edit code as part of wiki work. |
+| Raw sources | `../docs/DIETNETWORK_Publication.pdf` (the theory), the repo's code and docs | **Immutable.** Never edit the PDF. Never edit code as part of wiki work. |
 | Wiki | `wiki/**/*.md` | LLM-owned. Create, rewrite, and cross-link freely. |
 | Schema | `wiki/CLAUDE.md` (this file) | Co-evolved with the user. Change only when the user agrees. |
 

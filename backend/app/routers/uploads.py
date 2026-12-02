@@ -5,6 +5,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.celery_app import celery_app
@@ -18,6 +19,7 @@ router = APIRouter(prefix="/uploads", tags=["uploads"])
 settings = get_settings()
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
+ACTIVE_JOB_MESSAGE = "You already have a job in progress. Please wait for it to finish before uploading another."
 
 
 def _sanitize_filename(name: str) -> str:
@@ -88,10 +90,7 @@ async def create_upload(
         )
     ).scalar_one_or_none()
     if existing is not None:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "You already have a job in progress. Please wait for it to finish before uploading another.",
-        )
+        raise HTTPException(status.HTTP_409_CONFLICT, ACTIVE_JOB_MESSAGE)
 
     filename = _sanitize_filename(genotype_file.filename or "")
     input_type = _classify(filename)
@@ -151,7 +150,13 @@ async def create_upload(
     )
     db.add(job)
     db.add(AuditLog(user_id=user.id, event="job_created", ip_address=request_ip, detail=job_id))
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # Another upload from this user got its job in first (uq_jobs_one_active_per_user).
+        await db.rollback()
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status.HTTP_409_CONFLICT, ACTIVE_JOB_MESSAGE)
     await db.refresh(job)
 
     celery_app.send_task(

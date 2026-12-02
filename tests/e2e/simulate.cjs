@@ -19,7 +19,7 @@ const JOB_TIMEOUT_MS = 60 * 60 * 1000;
 // user12's uploads are rejected each time: a failed job mustn't block the next.
 const JOBS_PER_USER = { user1: 3, user4: 2, user8: 2, user11: 2, user12: 2 };
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
-const MAX_DOWNLOAD_ATTEMPTS = 20;
+const MAX_DOWNLOAD_ATTEMPTS = 2; // a second try only after logging in again
 
 const expected = JSON.parse(fs.readFileSync(path.join(DATA, 'expected.json')));
 const t0 = Date.now();
@@ -187,8 +187,7 @@ async function runUser(name, cfg, ctx, shared) {
 		}
 	};
 
-	// Encrypted download of the job open on the page; retries while the
-	// 9-at-once download cap answers 429.
+	// Encrypted download of the job open on the page.
 	const download = async (job) => {
 		await page.fill('input[type=password] >> nth=0', ZIP_PASSWORD);
 		await page.fill('input[type=password] >> nth=1', ZIP_PASSWORD);
@@ -218,10 +217,9 @@ async function runUser(name, cfg, ctx, shared) {
 				await page.fill('input[type=password] >> nth=1', ZIP_PASSWORD);
 				continue;
 			}
-			if (res.status() !== 429) throw new Error(`download failed with ${res.status()}: ${banner}`);
-			await sleep(5000);
+			throw new Error(`download failed with ${res.status()}: ${banner}`);
 		}
-		throw new Error('download never got a slot');
+		throw new Error('download failed after logging in again');
 	};
 
 	try {
@@ -411,7 +409,7 @@ async function runUser(name, cfg, ctx, shared) {
 				throw new Error(`expected job ${k} outcome ${cfg.outcome}, got ${job.outcome}`);
 			}
 			// Earlier jobs are downloaded straight away; the last one waits for
-			// everyone, so all downloads hit the 9-at-once cap together.
+			// everyone, so all downloads happen at the same moment.
 			if (k < rec.jobsPlanned && job.outcome === 'done') await step(`job${k}-download`, () => download(job));
 		}
 	} catch (e) {

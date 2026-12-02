@@ -2,7 +2,7 @@
 title: Diet Network architecture
 type: concept
 sources: [paper, code]
-updated: 2026-09-28
+updated: 2026-12-02
 ---
 
 # Diet Network architecture
@@ -46,7 +46,7 @@ Genotypes x (n_snps)  → input dropout
 [inference.py](../../Dietnet_inference/inference.py) runs the aux net **once** to
 materialize `W_fat`, then loads a plain 3-layer MLP (`layers.0` = fat layer) by
 renaming the training checkpoint's keys (`make_statedict_main_network`,
-[inference.py:239-269](../../Dietnet_inference/inference.py#L239-L269)). The
+[inference.py:317-347](../../Dietnet_inference/inference.py#L317-L347)). The
 forward pass returns both the logits and the **last hidden layer** (100-d), which is
 saved for [latent-representation](latent-representations.md) analysis.
 

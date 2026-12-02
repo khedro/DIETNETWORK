@@ -3,6 +3,9 @@ import logging
 import os
 import traceback
 
+from celery.signals import worker_ready
+from sqlalchemy import update
+
 from worker.celery_app import celery_app
 from worker.config import settings
 from worker.db import Job, User, get_session, utcnow
@@ -60,15 +63,17 @@ def _find_sample_file(raw_dir: str) -> str:
 def run_inference_job(self, job_id: str) -> None:
     session = get_session()
     try:
-        job = session.get(Job, job_id)
-        if job is None:
-            logger.error("Job %s not found; nothing to do.", job_id)
-            return
-
-        user = session.get(User, job.user_id)
-        job.status = "running"
-        job.started_at = utcnow()
+        # Claim the job in one statement: only a queued job moves to running,
+        # so a second copy of the message (see recover_interrupted_jobs) does nothing.
+        claimed = session.execute(
+            update(Job).where(Job.id == job_id, Job.status == "queued").values(status="running", started_at=utcnow())
+        ).rowcount
         session.commit()
+        if not claimed:
+            logger.warning("Job %s is missing or not queued; skipping.", job_id)
+            return
+        job = session.get(Job, job_id)
+        user = session.get(User, job.user_id)
 
         # Counterpart to the completion/failure emails: tells a user who was
         # behind the concurrency cap (see DEPLOYMENT.md) that their job made
@@ -238,6 +243,36 @@ def run_inference_job(self, job_id: str) -> None:
                 send_job_failed_email(user.email, job.id)
     finally:
         session.close()
+
+
+INTERRUPTED_MESSAGE = (
+    "Your job was interrupted by a platform restart. Please upload your data again; we apologise for the trouble."
+)
+
+
+@worker_ready.connect
+def recover_interrupted_jobs(**_kwargs) -> None:
+    """Redis keeps no queue on disk and the worker acknowledges a task when it
+    starts, so a restart loses every running task and may lose queued ones.
+    Left alone, those jobs stay queued/running forever and the one-active-job
+    rule blocks their users. Running jobs are failed (their work is gone);
+    queued ones are sent again (a copy still in Redis is skipped by the claim
+    in run_inference_job)."""
+    session = get_session()
+    try:
+        for job in session.query(Job).filter(Job.status == "running"):
+            job.status = "failed"
+            job.error_message = INTERRUPTED_MESSAGE
+            job.completed_at = utcnow()
+            logger.warning("Job %s was running when the worker restarted; marked failed.", job.id)
+        queued = [j.id for j in session.query(Job).filter(Job.status == "queued").order_by(Job.created_at)]
+        session.commit()
+    finally:
+        session.close()
+    for job_id in queued:
+        run_inference_job.apply_async(args=[job_id], queue="inference")
+    if queued:
+        logger.info("Re-sent %d queued job(s) after worker restart.", len(queued))
 
 
 def _delete_raw(job: Job, session) -> None:

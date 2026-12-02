@@ -2,7 +2,7 @@
 title: Paper vs code — agreements, gaps, contradictions
 type: analysis
 sources: [paper, code]
-updated: 2026-10-30
+updated: 2026-12-02
 ---
 
 # Paper vs code
@@ -41,46 +41,35 @@ be listed exhaustively. Files were read by known paths. Re-check these with a li
   and replace `DN_MODELS/` in the worker image.
 - **Attribution scripts** (Captum runs, corruption curves, baselines, global/pairwise
   aggregation). Only the `DietNetworkAttr` wrapper was found.
-- **Latent-space PCA** and the F_ST (VCFtools) comparison scripts.
+- The F_ST (VCFtools) comparison scripts. (A latent-space PCA now exists in inference:
+  [hidden_layer_pca.py](../../Dietnet_inference/hidden_layer_pca.py); see
+  [latent representations](../concepts/latent-representations.md).)
 - **Harmonized SNP set construction** (strand alignment, TOPMed filter, LD pruning,
   ShapeIT5). Only the resulting `dietnet_snps.txt` is shipped, via Zenodo.
 - **Benchmarks** (PCA+RF, Rye).
 
 ## Docs vs code
 
-- README `infer.sh` usage `<plink_prefix> <output_prefix> <plink_path> <dietnet_path>`
-  is **wrong**. The script takes 5 arguments:
-  `<plink_path> <dietnet_code_path> <dietnet_files_path> <plink_test_prefix> <output_name>`.
-  **This is upstream's error, not the fork's**, verified in git on 2026-09-28: the usage
-  line came from commit `d69d184` (Camille Rochefort-Boulanger, 2026-02-25, "Revise README
-  for inference"). `infer.sh` has not changed since then, and `origin/main` has the
-  same mismatch. The fork's only README change (`96e3668`) added the web-platform
-  note. **Fixed in the fork's README on 2026-09-28**: the correct 5-argument usage is
-  now documented, with a correction note naming the upstream commit. `infer.sh` itself
-  was not changed. Still worth reporting upstream.
+- README `infer.sh` usage: upstream's README (commit `d69d184`) showed a 4-argument form
+  that never matched the script. The fork's README now documents the current
+  7-argument form, `... <plink_prefix> <output_prefix> <nb_folds> <nb_reps>`, and the
+  outputs of the quality-check version of `infer.sh` (updated 2026-12-02).
 - README cites the 2025 bioRxiv preprint. The paper of record is AJHG 113:1461–1477 (2026).
-- README says input files are "tab-separated", but `inference_dataset.py` splits PLINK
+- README says input files are "tab-separated", but `create_user_hdf5.py` splits PLINK
   `.raw` lines on **spaces**. The training `create_dataset.py` was not checked.
 - `train.py` header comment lists `learning_rate`; the model reads `lr_aux` and `lr_main`.
 - `mainloop_utils.py` Theano helpers reference classes that no longer exist and use
   `n_targets=26`. Dead code.
-- **Caddy ports:** [docker-compose.yml:142-144](../../docker-compose.yml#L142-L144) hard-codes
+- **Caddy ports:** [docker-compose.yml:131-132](../../docker-compose.yml#L131-L132) hard-codes
   `8080:80`/`8443:443` in the base file. DEPLOYMENT.md says the base file is used
   unchanged on Arbutus and that only the local-test setup uses 8080/8443. **Intentional
   for now** (2026-09-28): the owner is testing on a local server. **Before a real Arbutus
   deploy, switch these to `80:80`/`443:443`**; otherwise production listens on
   8080/8443 and ACME HTTP-01 on port 80 fails.
-- DEPLOYMENT.md says `tasks.py` holds all four pre-flight checks, including upload
-  size. `tasks.py` has sample count, overlap and harmonization; upload size is enforced
-  elsewhere (backend `MAX_UPLOAD_MB`).
-- `ENSEMBLE_WORKERS` is configured, but `infer.sh` runs the 15 models sequentially.
-- TESTING.md's "Results" table is from the 2026-09-18 run; the suite now has 14
-  checks and 23 worker unit tests. Latest runs: [Testing](../code/testing.md#latest-results).
-- TESTING.md "Out of scope here" says result encryption is not implemented. It is:
-  AES-256 zip via `POST /jobs/{id}/download` since `6e1600d`
-  ([web platform](../code/web-platform.md#components)).
 - Cloud-init does not override the Caddy ports (checked 2026-10-30), so the 80/443
   switch above is still needed before Arbutus.
+- `infer.sh`'s `*_predictions.txt` uses a 14/15 continent cut-off; the platform's results
+  table uses 12/15 ([ensemble](../concepts/ensemble.md#on-the-web-platform)).
 
 ## Theory → platform decisions
 

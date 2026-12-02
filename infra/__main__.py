@@ -1,6 +1,6 @@
 """
 Pulumi program that provisions the Diet Network platform on Arbutus
-(OpenStack), per deployPlan.md's "Pulumi IaC specification" section.
+(OpenStack); see DEPLOYMENT.md.
 
 Auth: the `openstack` provider is configured via an Application Credential
 in clouds.yaml, referenced through the `openstack:cloud` config value (see
