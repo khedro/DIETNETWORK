@@ -29,6 +29,7 @@ builds the images, runs both unit-test suites, then drives the API directly
 | 2c: `MAX_SAMPLES` lowered to 2000 | rejected: too many samples |
 | 2d: `MAX_UPLOAD_MB` lowered to 5 | upload refused with `413` |
 | 2e: rsID SNP names | relabeled by position, job `done` |
+| Admin API (`admin_check.py`) | admin login and logout, admin and researcher sessions kept apart, dashboard numbers match the tables, filters and search, hidden columns never sent, unknown table/sort/filter refused, logins in `audit_log` |
 | Result outputs (`results_outputs_check.py`) | zip is AES-256, wrong password refused; results table columns and vote counts match the per-model predictions; plots are PNGs; no scratch files |
 | Usage statistics (`usage_stats_check.sh`) | `sample_count` recorded and kept after the 30-day purge; `ops/usage_stats.sql` totals match direct counts |
 

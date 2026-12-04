@@ -182,6 +182,15 @@ Nothing sensitive is ever committed — `.env`, `clouds.yaml`, and
 `Pulumi.<stack>.yaml` are all gitignored; only the `.example` templates
 are tracked.
 
+## Admin page
+
+`/admin` shows a dashboard of jobs (completed, failed, per day, samples inferred) and
+read-only, filterable views of the `jobs`, `users`, `audit_log` and
+`email_verification_tokens` tables (`backend/app/routers/admin.py`). One account:
+`ADMIN_USERNAME` (default `admin`) and `ADMIN_PASSWORD` from `.env`; an empty password
+turns admin login off. Password and token hashes and the per-sample predictions are
+never shown. Logins are rate-limited and recorded in `audit_log`.
+
 ## Concurrency and restarts
 
 - **Processing** — `CELERY_WORKER_CONCURRENCY` (default 9) caps how many

@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     cookie_secure: bool = True  # set False only for plain-HTTP local dev
     cookie_domain: str | None = None
 
+    # --- Admin page (/admin): one account; an empty password turns admin login off ---
+    admin_username: str = "admin"
+    admin_password: str = ""
+
     # --- Rate limiting ---
     login_max_attempts: int = 5
     login_window_seconds: int = 300  # 5 minutes

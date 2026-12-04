@@ -285,6 +285,8 @@ browser ──HTTPS──▶ caddy ──▶ frontend   (web pages)
 - Shared server (what runs at ICM): `cp .env.example .env`, edit it, then `./localDeployICM.sh`.
 - Laptop: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build`.
 - Production on Arbutus: see [DEPLOYMENT.md](DEPLOYMENT.md).
+- Admin page: `/admin` on the site, username `admin` (`ADMIN_USERNAME`), password `ADMIN_PASSWORD` in `.env`.
+  Read-only: completed-jobs dashboard, and search, filter and sort over the database tables.
 
 **Test it**
 - Unit tests: `tests/run_unit_tests.sh` (worker) and `tests/run_backend_unit_tests.sh` (backend).

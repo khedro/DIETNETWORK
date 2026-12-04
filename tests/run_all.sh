@@ -154,6 +154,12 @@ else
 fi
 
 echo
+echo "=== Admin API (backend/app/routers/admin.py) ==="
+"$PY" tests/admin_check.py --base-url "$BASE_URL" --mailhog-url "$MAILHOG_URL" \
+    --password "$(grep '^ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
+record "admin" $?
+
+echo
 echo "=== Pre-flight: 2c sample count cap (MAX_SAMPLES temporarily lowered to 2000) ==="
 MAX_SAMPLES=2000 dc up -d --no-deps worker
 sleep 5

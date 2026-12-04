@@ -65,6 +65,49 @@ export interface JobDetail extends Job {
 	queue_position: number | null;
 }
 
+export interface AdminStats {
+	users: { total: number; verified: number };
+	jobs: Record<'queued' | 'running' | 'done' | 'failed', number>;
+	samples_inferred: number;
+	avg_run_seconds: number | null;
+	per_day: { date: string; done: number; failed: number }[];
+}
+
+export interface AdminTablePage {
+	columns: string[];
+	total: number;
+	rows: Record<string, unknown>[];
+}
+
+export interface AdminTableQuery {
+	search: string;
+	sort: string;
+	desc: boolean;
+	limit: number;
+	offset: number;
+	filters: Record<string, string>;
+}
+
+export const admin = {
+	login: (username: string, password: string) =>
+		request<{ username: string }>('/admin/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+	logout: () => request('/admin/logout', { method: 'POST' }),
+	me: () => request<{ username: string }>('/admin/me'),
+	stats: (days: number) => request<AdminStats>(`/admin/stats?days=${days}`),
+	tables: () => request<{ name: string; columns: string[] }[]>('/admin/tables'),
+	rows: (table: string, q: AdminTableQuery) => {
+		const params = new URLSearchParams({
+			search: q.search,
+			sort: q.sort,
+			desc: String(q.desc),
+			limit: String(q.limit),
+			offset: String(q.offset)
+		});
+		for (const [col, value] of Object.entries(q.filters)) if (value) params.set(`f_${col}`, value);
+		return request<AdminTablePage>(`/admin/tables/${encodeURIComponent(table)}?${params}`);
+	}
+};
+
 export const api = {
 	signup: (email: string, password: string, captcha_token: string, consent: boolean) =>
 		request<User>('/auth/signup', {

@@ -3,6 +3,8 @@ x-backend-env: &backend-env
   DATABASE_URL_SYNC: postgresql+psycopg2://${POSTGRES_USER:-dietnet}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-dietnet}
   REDIS_URL: redis://redis:6379/0
   JWT_SECRET: ${JWT_SECRET:?}
+  ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
   ENVIRONMENT: ${ENVIRONMENT:-production}
   FRONTEND_URL: ${FRONTEND_URL:-https://localhost}
   CORS_ORIGINS: ${FRONTEND_URL:-https://localhost}

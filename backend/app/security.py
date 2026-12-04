@@ -46,30 +46,32 @@ def hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(subject: str, kind: str = "access") -> str:
+    """A signed session token. `kind` keeps a researcher token ("access") and an
+    admin token ("admin") from being accepted in place of each other."""
     now = datetime.now(timezone.utc)
     payload = {
-        "sub": user_id,
-        "type": "access",
+        "sub": subject,
+        "type": kind,
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_ttl_minutes),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def decode_access_token(token: str) -> dict | None:
-    """The token's claims (`sub` = user id, `exp` = expiry as a Unix time), or None if invalid."""
+def decode_access_token(token: str, kind: str = "access") -> dict | None:
+    """The token's claims (`sub`, `exp` = expiry as a Unix time), or None if invalid or of another kind."""
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
     except jwt.PyJWTError:
         return None
-    return payload if payload.get("type") == "access" and payload.get("sub") else None
+    return payload if payload.get("type") == kind and payload.get("sub") else None
 
 
-def set_session_cookie(response: Response, user_id: str) -> None:
+def set_session_cookie(response: Response, subject: str, kind: str = "access", cookie: str = "access_token") -> None:
     response.set_cookie(
-        "access_token",
-        create_access_token(user_id),
+        cookie,
+        create_access_token(subject, kind),
         max_age=settings.access_token_ttl_minutes * 60,
         httponly=True,
         secure=settings.cookie_secure,
