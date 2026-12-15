@@ -1,34 +1,49 @@
 # Copy to Pulumi.arbutus.yaml, then run `pulumi stack select arbutus`
 # (create it first with `pulumi stack init arbutus`).
 #
-# Non-secret values can be edited directly in the copied file, or set with:
-#   pulumi config set dietnet-platform:adminCidr 203.0.113.4/32
+# The VMs and their network already exist; this stack only adds the security groups,
+# the encrypted DietNet data volume and DietNet's bootstrap script (DEPLOYMENT.md).
+#
 # Secrets MUST be set with --secret so they're encrypted at rest, e.g.:
 #   pulumi config set --secret dietnet-platform:dbPassword "$(openssl rand -base64 32)"
 config:
   openstack:cloud: arbutus
 
-  # --- Required, non-secret ---
-  dietnet-platform:adminCidr: "203.0.113.4/32"       # YOUR admin IP for SSH -- do not use 0.0.0.0/0
-  dietnet-platform:externalNetworkName: "ext-net"      # ask your Arbutus project's external/provider network name
-  dietnet-platform:keypairPublicKey: "ssh-ed25519 AAAA... you@example.org"
-  dietnet-platform:imageName: "Ubuntu-22.04-Focal-x64-2024-01"  # check with `openstack image list`
-  dietnet-platform:flavorName: "p4-8gb"                # check with `openstack flavor list`; ~8 vCPU/16-32GB recommended, tune after measuring
+  # --- The existing network (must be reused: the VMs are already on it) ---
+  dietnet-platform:reuseExistingNetwork: "true"
+  dietnet-platform:networkName: "def-project-network"   # `openstack network list`
+  dietnet-platform:subnetName: "def-project-subnet"     # `openstack subnet list` (192.168.52.0/24)
+  dietnet-platform:externalNetworkName: "Public-Network" # `openstack network list --external`
+
+  # --- The existing VMs, by private IP ---
+  dietnet-platform:proxyIp: "192.168.52.179"
+  dietnet-platform:services:
+    dietnet:
+      ip: "192.168.52.49"
+      port: 8443          # Caddy's HTTPS port in docker-compose.yml
+    fivex:
+      ip: "192.168.52.162"
+      port: 8000          # TBD: FiveX's app port
+    metabolomics:
+      ip: "192.168.52.213"
+      port: 8000          # TBD: Metabolomics' app port
+
+  # SSH to the bastion. Include the IP you run `pulumi up` from, or you lock
+  # yourself out (recovery: the Horizon console). Never 0.0.0.0/0.
+  dietnet-platform:adminCidrs:
+    - "203.0.113.4/32"
+
+  # --- DietNet ---
+  dietnet-platform:dietnetDomain: "dietnet.example.org"  # DNS A record -> 206.12.101.170
   dietnet-platform:volumeSizeGb: "150"
-  dietnet-platform:volumeType: "Encrypted-LUKS"         # check with `openstack volume type list`; must be an encrypted type
+  dietnet-platform:volumeType: "Encrypted-LUKS"  # `openstack volume type show <name>`: must be encrypted
   dietnet-platform:gitRepoUrl: "https://github.com/HussinLab/DIETNETWORK.git"
   dietnet-platform:gitRef: "main"
-  dietnet-platform:domain: "ancestry.example.org"       # leave blank to use the floating IP with a self-signed cert
-  dietnet-platform:acmeEmail: "admin@example.org"
-
-  # --- Optional: reuse an existing network instead of creating one ---
-  # dietnet-platform:reuseExistingNetwork: "true"
-  # dietnet-platform:networkName: "existing-network-name"
-  # dietnet-platform:subnetName: "existing-subnet-name"
 
   # --- Secrets: set these with `pulumi config set --secret`, never edit plaintext here ---
   # dietnet-platform:dbPassword
   # dietnet-platform:jwtSecret
+  # dietnet-platform:adminPassword      (the /admin page login)
   # dietnet-platform:smtpHost
   # dietnet-platform:smtpUsername
   # dietnet-platform:smtpPassword

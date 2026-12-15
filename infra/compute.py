@@ -1,5 +1,8 @@
-"""Compute: SSH keypair, the CPU VM, floating IP, volume attachment, and
-cloud-init user_data rendering."""
+"""Adopts the existing VMs: puts each VM's port in its security groups, attaches the
+encrypted data volume to the DietNet VM, and renders DietNet's bootstrap script.
+
+The VMs themselves are not Pulumi resources -- they were created by hand and are only
+looked up by private IP, so `pulumi up`/`destroy` can never replace or delete them."""
 import pathlib
 
 import pulumi
@@ -15,97 +18,74 @@ def _render_user_data(values: dict) -> str:
     return text
 
 
-def create_keypair(config: pulumi.Config) -> openstack.compute.Keypair:
-    return openstack.compute.Keypair(
-        "dietnet-keypair",
-        name="dietnet-keypair",
-        public_key=config.require("keypairPublicKey"),
+def attach_security_groups(network_id, proxy_ip, proxy_sg, services, service_sgs):
+    """enforce=True makes these the port's only groups, which removes `default`.
+    Returns {name: port lookup result} for the proxy and every service."""
+    ports = {"proxy": openstack.networking.get_port(network_id=network_id, fixed_ip=proxy_ip)}
+    groups = {"proxy": proxy_sg}
+    for name, svc in services.items():
+        ports[name] = openstack.networking.get_port(network_id=network_id, fixed_ip=svc["ip"])
+        groups[name] = service_sgs[name]
+    for name, port in ports.items():
+        openstack.networking.PortSecGroupAssociate(
+            f"{name}-port-sgs",
+            port_id=port.id,
+            security_group_ids=[groups[name].id],
+            enforce=True,
+        )
+    return ports
+
+
+def attach_data_volume(instance_id: str, data_volume: openstack.blockstorage.Volume):
+    return openstack.compute.VolumeAttach(
+        "dietnet-data-volume-attach",
+        instance_id=instance_id,
+        volume_id=data_volume.id,
     )
 
 
-def create_instance(
-    config: pulumi.Config,
-    network_id: pulumi.Input[str],
-    subnet_id: pulumi.Input[str],
-    external_network_id: pulumi.Input[str],
-    web_sg: openstack.networking.SecGroup,
-    internal_sg: openstack.networking.SecGroup,
-    keypair: openstack.compute.Keypair,
-    data_volume: openstack.blockstorage.Volume,
-):
-    port = openstack.networking.Port(
-        "dietnet-instance-port",
-        network_id=network_id,
-        security_group_ids=[web_sg.id, internal_sg.id],
-        fixed_ips=[openstack.networking.PortFixedIpArgs(subnet_id=subnet_id)],
-    )
-
-    domain = config.get("domain") or ""
-    scheme_host = domain if domain else "localhost"  # falls back to self-signed cert on the floating IP
-
-    user_data_values = {
-        "DOMAIN": scheme_host,
-        "ACME_EMAIL": config.get("acmeEmail") or "admin@example.org",
-        "BASE_URL": f"https://{scheme_host}",
-        "FRONTEND_URL": f"https://{scheme_host}",
-        "PUBLIC_API_BASE_URL": f"https://{scheme_host}/api",
+def render_dietnet_bootstrap(config: pulumi.Config, proxy_ip: str, data_volume) -> pulumi.Output:
+    """The first-boot script, run by hand over SSH on the existing VM (cloud-init only
+    runs at creation). Holds secrets, so it is exported as a secret output."""
+    domain = config.require("dietnetDomain")
+    values = {
+        "DOMAIN": domain,
+        "PROXY_IP": proxy_ip,
+        "FRONTEND_URL": f"https://{domain}",
+        "PUBLIC_API_BASE_URL": f"https://{domain}/api",
         "GIT_REPO_URL": config.get("gitRepoUrl") or "https://github.com/HussinLab/DIETNETWORK.git",
         "GIT_REF": config.get("gitRef") or "main",
         "RETENTION_DAYS": config.get("retentionDays") or "30",
         "DELETE_RAW_AFTER_SUCCESS": config.get("deleteRawAfterSuccess") or "true",
         "SMTP_PORT": config.get("smtpPort") or "587",
+        "SMTP_FROM": config.get("smtpFromAddress") or f"no-reply@{domain}",
     }
-    secret_values = pulumi.Output.all(
+    secrets = pulumi.Output.all(
+        data_volume_id=data_volume.id,
         db_password=config.require_secret("dbPassword"),
         jwt_secret=config.require_secret("jwtSecret"),
+        admin_password=config.require_secret("adminPassword"),
         smtp_host=config.require_secret("smtpHost"),
         smtp_username=config.get_secret("smtpUsername") or pulumi.Output.from_input(""),
         smtp_password=config.get_secret("smtpPassword") or pulumi.Output.from_input(""),
         turnstile_secret=config.require_secret("turnstileSecretKey"),
         turnstile_site_key=config.get_secret("turnstileSiteKey") or pulumi.Output.from_input(""),
-    ).apply(
-        lambda s: {
-            "POSTGRES_PASSWORD": s["db_password"],
-            "JWT_SECRET": s["jwt_secret"],
-            "SMTP_HOST": s["smtp_host"],
-            "SMTP_USERNAME": s["smtp_username"],
-            "SMTP_PASSWORD": s["smtp_password"],
-            "SMTP_FROM": config.get("smtpFromAddress") or f"no-reply@{scheme_host}",
-            "TURNSTILE_SECRET": s["turnstile_secret"],
-            "TURNSTILE_SITE_KEY": s["turnstile_site_key"],
-        }
     )
-
-    user_data = secret_values.apply(lambda secrets: _render_user_data({**user_data_values, **secrets}))
-
-    instance = openstack.compute.Instance(
-        "dietnet-instance",
-        name="dietnet-instance",
-        image_name=config.require("imageName"),
-        flavor_name=config.require("flavorName"),
-        key_pair=keypair.name,
-        security_groups=[],  # SGs are attached to the port instead, above
-        networks=[openstack.compute.InstanceNetworkArgs(port=port.id)],
-        user_data=user_data,
+    return pulumi.Output.secret(
+        secrets.apply(
+            lambda s: _render_user_data(
+                {
+                    **values,
+                    "DATA_VOLUME_ID": s["data_volume_id"],
+                    "POSTGRES_PASSWORD": s["db_password"],
+                    "JWT_SECRET": s["jwt_secret"],
+                    "ADMIN_PASSWORD": s["admin_password"],
+                    "SMTP_HOST": s["smtp_host"],
+                    "SMTP_USERNAME": s["smtp_username"],
+                    "SMTP_PASSWORD": s["smtp_password"],
+                    "TURNSTILE_SECRET": s["turnstile_secret"],
+                    "TURNSTILE_SITE_KEY": s["turnstile_site_key"],
+                }
+            )
+        )
     )
-
-    openstack.compute.VolumeAttach(
-        "dietnet-data-volume-attach",
-        instance_id=instance.id,
-        volume_id=data_volume.id,
-    )
-
-    # `pool` takes the external network's *name*; quota on Arbutus is
-    # typically small (~2), so this stack allocates exactly one.
-    floating_ip = openstack.networking.FloatingIp(
-        "dietnet-floating-ip",
-        pool=config.require("externalNetworkName"),
-    )
-
-    openstack.networking.FloatingIpAssociate(
-        "dietnet-floating-ip-assoc",
-        floating_ip=floating_ip.address,
-        port_id=port.id,
-    )
-
-    return instance, floating_ip

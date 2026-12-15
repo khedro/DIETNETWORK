@@ -172,4 +172,10 @@ rewritten README "Web platform" section, DEPLOYMENT.md and TESTING.md.
 - analysis/paper-vs-code: README usage now matches; resolved doc errors removed.
 - sources/repo-docs: deployPlan.md section removed; TESTING.md and README entries rewritten.
 - Paths: publication and specification moved to `docs/` (schema, publication, spec-status).
+## [2026-12-15] ingest | Arbutus deploy behind the shared Nginx reverse-proxy
+- code/deployment: Arbutus section rewritten. Pulumi adopts the existing VMs and manages
+  only the per-role security groups (`default` removed), the encrypted volume and the
+  bootstrap script; Nginx proxy, re-encrypted hop to Caddy, host firewalls.
+- analysis/paper-vs-code: the "switch Caddy to 80/443" item is resolved (8443 behind Nginx).
+
 Older log entries are left as written; they describe the repo as it was on their date.

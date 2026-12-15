@@ -9,7 +9,8 @@ predictions from the pretrained inference ensemble. Layout:
 backend/    FastAPI: auth, email verification, CAPTCHA, upload intake, job API, SMTP
 worker/     Celery worker: VCF/bgen -> PLINK -> infer.sh -> parse, + 30-day cleanup task
 frontend/   SvelteKit: signup/login, drag-and-drop upload, job dashboard, results view
-infra/      Pulumi (Python) program that provisions the stack on Arbutus (OpenStack)
+infra/      Arbutus: Pulumi (security groups, encrypted volume, bootstrap), Nginx
+            reverse-proxy config, host firewall scripts
 ops/        Zenodo model-file fetch script, 1KGP fold partition, usage-statistics SQL
 docker-compose.yml, Caddyfile          the runtime stack (Caddy/TLS, frontend, backend,
                                         worker, beat, Postgres, Redis) -- used as-is,
@@ -25,18 +26,18 @@ Three different things run this compose file, and only one of them is "the same 
 ## Architecture
 
 ```
-Internet -> Floating IP -> Caddy (TLS) -> SvelteKit (frontend)
-                                        -> FastAPI (backend) -> Postgres
-                                                              -> Redis -> Celery worker(s)
-                                                                          (PLINK convert + infer.sh + parse)
-                                                                          -> Encrypted Cinder volume (uploads/results)
+Internet -> Nginx (reverse-proxy VM, TLS) -> Caddy (DietNet VM, TLS) -> SvelteKit (frontend)
+                                                                     -> FastAPI (backend) -> Postgres
+                                                                                           -> Redis -> Celery worker(s)
+                                                                                                       (PLINK convert + infer.sh + parse)
+                                                                                                       -> Encrypted Cinder volume (uploads/results)
 ```
 
 Postgres and Redis publish no host ports; they're reachable only from
 other containers on the compose `internal` network. The worker is
 structured so it can move to its own instance later (Redis/Postgres URLs
-are already environment-driven) without any code changes — only the
-`internal` OpenStack security group and those two env vars would change.
+are already environment-driven) without any code changes — only a
+security-group rule and those two env vars would change.
 
 ## How the platform runs the model
 
@@ -113,74 +114,161 @@ list-type keys like `ports` across `-f` files — remapping them from an
 overlay wouldn't work), and MailHog + a CAPTCHA test key stand in for a
 real SMTP relay and Turnstile keys, the same as in dev.
 
-**Where this differs from Compute Canada:** only the port numbers (8080/8443
-vs 80/443), the self-signed Caddy-internal cert (vs a real Let's Encrypt
-cert — see the Caddyfile's ACME email/domain handling), MailHog instead of
-a real SMTP relay, and CAPTCHA disabled. The container topology itself —
+**Where this differs from Compute Canada:** there is no Nginx reverse-proxy in front
+(on Arbutus it holds the Let's Encrypt cert and Caddy's internal cert is only for the
+private hop), MailHog instead of a real SMTP relay, and CAPTCHA disabled. The ports
+(8080/8443) are the same. The container topology itself —
 which services exist and how they talk to each other — is identical to
 Arbutus. Tear down with `./localDeployICM.sh down`.
 
-## Deploying to Arbutus with Pulumi
+## Deploying to Arbutus (behind the shared reverse-proxy)
 
-```bash
-cd infra
-python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-
-cp clouds.yaml.example clouds.yaml        # fill in an Application Credential
-export OS_CLIENT_CONFIG_FILE=$(pwd)/clouds.yaml
-
-pulumi stack init arbutus
-cp Pulumi.arbutus.yaml.example Pulumi.arbutus.yaml   # edit non-secret values
-
-pulumi config set --secret dbPassword "$(openssl rand -base64 32)"
-pulumi config set --secret jwtSecret "$(openssl rand -base64 48)"
-pulumi config set --secret smtpHost smtp.your-relay.example.org
-pulumi config set --secret smtpUsername your-smtp-user
-pulumi config set --secret smtpPassword your-smtp-password
-pulumi config set --secret turnstileSecretKey your-turnstile-secret
-pulumi config set --secret turnstileSiteKey your-turnstile-site-key
-
-pulumi up
+```
+                     Internet
+                        |
+              206.12.101.170 (floating IP)
+                        |
+   reverse-proxy 192.168.52.179: Nginx (TLS, Let's Encrypt) + SSH bastion
+                        |           private network 192.168.52.0/24
+        +---------------+----------------+
+        v               v                v
+  DietNet .49      FiveX .162     Metabolomics .213
+  Caddy :8443      app port        app port
+  (internal TLS,
+   verified by Nginx)
 ```
 
-`pulumi up` provisions (or reuses) the network, two least-privilege
-security groups, an encrypted Cinder volume, a keypair, a floating IP, and
-one CPU VM whose cloud-init (`infra/cloud-init/user_data.sh.tmpl`) installs
-Docker, mounts the volume at `/mnt/data`, clones this repo, writes `.env`
-from your Pulumi config, and runs `docker compose up -d --build`. First
-boot takes a while (Docker install + image builds + Zenodo model
-download); watch progress with:
+The four VMs and their network already exist. `infra/` (Pulumi) does not create or
+change them: it looks up their ports by private IP and manages only what is around them.
 
-```bash
-ssh -i <key> ubuntu@$(pulumi stack output floating_ip) 'tail -f /var/log/dietnet-bootstrap.log'
-```
+### Network security
 
-### Pointing at a different Arbutus project
+- **One network, one security group per role.** All four VMs share the project network;
+  isolation comes from the groups (`infra/security_groups.py`):
+  - `proxy-sg`: 80 and 443 from anywhere; 22 only from `adminCidrs`.
+  - `<service>-sg`, one per backend: its app port and 22, **only from members of
+    `proxy-sg`**. No group admits its own members, so the backends cannot reach each other.
+- **`default` is removed from every port** (`PortSecGroupAssociate`, `enforce=True`).
+  OpenStack's `default` group admits all traffic between its members. Left in place, it
+  would let the three services talk to each other.
+- **Host firewall as a second layer** (`infra/scripts/backend_firewall.sh`, iptables,
+  persisted). On each backend:
+  - in: only from the proxy;
+  - out: no new connections to the subnet, except to the proxy and for DNS/DHCP;
+  - the same rules in Docker's `DOCKER-USER` chain, because published container ports
+    bypass INPUT.
+  - The proxy gets its own firewall from `infra/proxy/setup.sh`.
+- **TLS on both hops.**
+  - Nginx terminates public TLS (Let's Encrypt, Mozilla intermediate profile).
+  - It re-encrypts to Caddy on the DietNet VM (`tls internal`) and verifies that
+    certificate against Caddy's root (`proxy_ssl_verify`).
+  - Unknown hostnames and the bare IP get an empty response (444).
+- **Real client IPs.** Nginx *overwrites* `X-Forwarded-For` with the client's address.
+  Caddy accepts that header only from `TRUSTED_PROXIES` (the proxy) and overwrites it
+  from anyone else. The backend's rate limits and `audit_log` therefore see the real
+  client, and a client cannot fake its IP.
+- **Bastion.** SSH keys only, no root login, fail2ban, unattended upgrades. Reach the
+  backends with `ssh -J ubuntu@206.12.101.170 ubuntu@192.168.52.49`; they accept SSH only
+  from the proxy.
 
-Create a new stack (`pulumi stack init <name>`), point `clouds.yaml` /
-`OS_CLIENT_CONFIG_FILE` at that project's Application Credential, and set
-that stack's config independently — `externalNetworkName`, `imageName`,
-`flavorName`, and `volumeType` are all project-specific (check with
-`openstack network list --external`, `openstack image list`, `openstack
-flavor list`, `openstack volume type list` against that project).
+### Steps
+
+1. **Pulumi** (from your machine):
+
+   ```bash
+   cd infra
+   python -m venv venv && source venv/bin/activate && pip install -r requirements.txt
+   python -m pytest -q test_infra.py               # offline check of the program
+
+   cp clouds.yaml.example clouds.yaml              # fill in an Application Credential
+   export OS_CLIENT_CONFIG_FILE=$(pwd)/clouds.yaml
+   pulumi stack init arbutus
+   cp Pulumi.arbutus.yaml.example Pulumi.arbutus.yaml   # network names, IPs, ports, adminCidrs, domain
+
+   pulumi config set --secret dbPassword "$(openssl rand -base64 32)"
+   pulumi config set --secret jwtSecret "$(openssl rand -base64 48)"
+   pulumi config set --secret adminPassword "$(openssl rand -base64 24)"
+   pulumi config set --secret smtpHost smtp.your-relay.example.org
+   pulumi config set --secret smtpUsername your-smtp-user
+   pulumi config set --secret smtpPassword your-smtp-password
+   pulumi config set --secret turnstileSecretKey your-turnstile-secret
+   pulumi config set --secret turnstileSiteKey your-turnstile-site-key
+
+   pulumi preview   # must show NO instance changes: only security groups, port associations, the volume
+   pulumi up
+   ```
+
+   - **Lockout guard:** `adminCidrs` must include the IP you SSH from, because `pulumi up`
+     takes the proxy out of `default`. If you are locked out, use the Horizon console.
+   - Before `pulumi up`, confirm that `volumeType` is an encrypted type (open item 2 below).
+
+2. **Proxy:**
+   - Point DNS A records for each hostname at 206.12.101.170.
+   - Edit the hostnames (and the FiveX/Metabolomics ports) in `infra/proxy/nginx/conf.d/*.conf`.
+   - Copy `infra/proxy/` to the proxy and run:
+
+     ```bash
+     sudo ./setup.sh "<your-ip>/32[,<other-admin-cidr>]"   # refuses if your SSH IP isn't listed
+     ```
+
+3. **DietNet VM.** Run the bootstrap, which:
+   - installs Docker;
+   - mounts the encrypted volume (found by its Cinder ID);
+   - clones `gitRef`, writes `.env`, runs `docker compose up`;
+   - applies the host firewall.
+
+   ```bash
+   pulumi stack output --show-secrets dietnet_bootstrap \
+     | ssh -J ubuntu@206.12.101.170 ubuntu@192.168.52.49 'sudo bash'
+   ```
+
+   The first run takes a while (image builds and the Zenodo model download).
+   Log: `/var/log/dietnet-bootstrap.log`.
+
+4. **Enable DietNet on the proxy.** Copy Caddy's root certificate across, then add the site:
+
+   ```bash
+   ssh -J ubuntu@206.12.101.170 ubuntu@192.168.52.49 \
+     'cd /opt/dietnet-platform && sudo docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt' \
+     | ssh ubuntu@206.12.101.170 'sudo tee /etc/nginx/upstream-ca/dietnet-root.crt >/dev/null'
+   # on the proxy:
+   sudo ./add_site.sh nginx/conf.d/dietnet.conf <acme-email>   # certbot, then enable + reload
+   ```
+
+   Caddy's root is valid for 10 years and Caddy renews its own leaf certificate. Copy the
+   root again only if the `caddy_data` volume is ever deleted.
+
+5. **FiveX and Metabolomics:** on each VM run
+   `sudo ./backend_firewall.sh 192.168.52.179 192.168.52.0/24 <app-port>` (from
+   `infra/scripts/`, after Docker if they use it). Then on the proxy:
+   `sudo ./add_site.sh nginx/conf.d/<service>.conf <acme-email>`.
+
+### Check it
+
+- From FiveX: `nc -zv -w3 192.168.52.49 8443` and `nc -zv -w3 192.168.52.49 22` time out.
+  Do the same from DietNet to .162 and .213. From the proxy, these connections succeed.
+- `openstack port list --fixed-ip ip-address=<ip> -c "Security Groups"`: no `default` on
+  any of the four ports.
+- `curl -I https://dietnet.<domain>` returns 200 with HSTS; `curl -k https://206.12.101.170`
+  gets an empty reply. ssllabs.com should grade the site A.
+- An end-to-end job (sign up, upload, results email) completes, and `/admin`'s audit log
+  shows your real IP.
 
 ### Config & secrets reference
 
 | Key | Secret? | Notes |
 |---|---|---|
-| `adminCidr` | no | Your IP/CIDR for SSH — never `0.0.0.0/0` |
-| `externalNetworkName` | no | Arbutus provider network name for the floating IP pool |
-| `keypairPublicKey` | no | Your SSH public key |
-| `imageName` / `flavorName` | no | Verify against your project's catalog; start ~8 vCPU/16-32GB, tune down after measuring |
+| `reuseExistingNetwork`, `networkName`, `subnetName`, `externalNetworkName` | no | The existing project network (`openstack network list`, `openstack subnet list`) |
+| `proxyIp` | no | The reverse-proxy's private IP |
+| `services` | no | `{name: {ip, port}}` for each backend; must include `dietnet` (port 8443) |
+| `adminCidrs` | no | IPs/CIDRs allowed to SSH to the bastion; `0.0.0.0/0` is refused |
+| `dietnetDomain` | no | DietNet's public hostname (DNS A record pointing to the floating IP) |
 | `volumeSizeGb` / `volumeType` | no | `volumeType` must be an *encrypted* type |
-| `gitRepoUrl` / `gitRef` | no | What cloud-init clones/deploys |
-| `domain` / `acmeEmail` | no | Leave `domain` blank to get a self-signed cert on the floating IP |
-| `dbPassword`, `jwtSecret`, `smtpHost`, `smtpUsername`, `smtpPassword`, `turnstileSecretKey`, `turnstileSiteKey` | **yes** | `pulumi config set --secret ...` only |
+| `gitRepoUrl` / `gitRef` | no | What the bootstrap clones and deploys |
+| `dbPassword`, `jwtSecret`, `adminPassword`, `smtpHost`, `smtpUsername`, `smtpPassword`, `turnstileSecretKey`, `turnstileSiteKey` | **yes** | `pulumi config set --secret ...` only |
 
-Nothing sensitive is ever committed — `.env`, `clouds.yaml`, and
-`Pulumi.<stack>.yaml` are all gitignored; only the `.example` templates
-are tracked.
+Nothing sensitive is ever committed. `.env`, `clouds.yaml` and `Pulumi.<stack>.yaml` are
+all gitignored; only the `.example` templates are tracked.
 
 ## Admin page
 
@@ -206,21 +294,19 @@ never shown. Logins are rate-limited and recorded in `audit_log`.
 
 ## Scaling the worker off the web VM
 
-Provision a second instance attached to the same OpenStack network,
-expose Postgres/Redis on that network (bind the ports and add the
-consuming instance to `internal_sg` — see `infra/security_groups.py`),
-and point the worker's `REDIS_URL`/`DATABASE_URL_SYNC` env vars at the new
-hosts. No application code changes are required.
+Provision a second instance on the same network. Expose Postgres and Redis on that
+network by binding their ports, and add a rule to `dietnet-sg` admitting 5432/6379 from
+the new VM's group (`infra/security_groups.py`). Point the worker's
+`REDIS_URL`/`DATABASE_URL_SYNC` at them. No application code changes are required.
 
 ## Open items flagged for the PI / project owner
 
 The build above uses documented defaults so nothing is blocked, but these
 should be confirmed before going live:
 
-1. **Arbutus project/quota + domain name.** Defaults assume a fresh
-   project and a self-signed cert on the floating IP if no `domain` is
-   set. Supply the real project's `externalNetworkName`/`imageName`/
-   `flavorName` and a domain for a trusted Let's Encrypt cert.
+1. **Hostnames and ports.** Set the real subdomains (the DNS A records
+   pointing to 206.12.101.170) and the FiveX/Metabolomics app ports in the
+   Pulumi config and `infra/proxy/nginx/conf.d/*.conf`.
 2. **`volumeType` must actually be an encrypted type — verify this
    yourself, nothing in the deploy checks it.** `infra/storage.py`
    requires a `volumeType` name but the Pulumi OpenStack provider has no

@@ -2,7 +2,7 @@
 title: Deployment modes
 type: code
 sources: [code]
-updated: 2026-12-02
+updated: 2026-12-15
 ---
 
 # Deployment modes
@@ -14,16 +14,29 @@ One base compose file and three ways to run it
 |---|---|---|
 | Dev (laptop) | `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build` | No Caddy/TLS; frontend :5173 and API :8000 are separate origins; MailHog at :8025; CAPTCHA test key |
 | Local test (shared server, e.g. ICM) | `./localDeployICM.sh` (wraps the `docker-compose.local-test.yml` overlay) | Ports 8080/8443, self-signed cert, MailHog, CAPTCHA off. Same container topology |
-| Arbutus (production) | `cd infra && pulumi up` | — |
+| Arbutus (production) | `cd infra && pulumi up`, then the proxy and bootstrap steps in DEPLOYMENT.md | — |
 
-## Arbutus via Pulumi
+## Arbutus: behind the shared reverse-proxy
 
-`pulumi up` provisions network, two least-privilege security groups (22 only from
-`adminCidr`), an **encrypted** Cinder volume, keypair, floating IP, and one CPU VM.
-Cloud-init installs Docker, mounts the volume at `/mnt/data`, clones `gitRepoUrl@gitRef`,
-writes `.env` from Pulumi config, and runs `docker compose up -d --build`. Follow
-progress in `/var/log/dietnet-bootstrap.log`. Secrets are set only with
-`pulumi config set --secret`.
+Four existing VMs on 192.168.52.0/24:
+- the reverse-proxy 192.168.52.179 (floating IP 206.12.101.170: Nginx + certbot + SSH bastion);
+- DietNet .49, FiveX .162 and Metabolomics .213.
+
+Nginx routes by subdomain and re-encrypts to DietNet's Caddy (`tls internal`, port 8443),
+verifying Caddy's root certificate.
+
+`pulumi up` does not create VMs. It looks up their ports by IP and:
+- creates one security group per role: `proxy-sg`, plus a `<service>-sg` for each backend
+  that admits only `proxy-sg`;
+- makes those the ports' only groups (`enforce=True`, which removes `default`);
+- creates and attaches the **encrypted** Cinder volume;
+- exports the secret bootstrap script `dietnet_bootstrap`.
+
+That script, run over `ssh -J`, installs Docker, mounts the volume by its Cinder ID,
+clones `gitRef`, writes `.env`, runs `docker compose up`, and applies the host firewall
+(`infra/scripts/backend_firewall.sh`). The proxy is set up with `infra/proxy/setup.sh`
+and `add_site.sh`. Offline check: `python -m pytest infra/test_infra.py`. Secrets are
+set only with `pulumi config set --secret`.
 
 ## Data on disk and schema migrations
 
@@ -55,17 +68,15 @@ progress in `/var/log/dietnet-bootstrap.log`. Secrets are set only with
 
 - `volumeType` really is an encrypted type. Nothing in the deploy checks it, and the
   encryption-at-rest guarantee depends on it.
-- A domain for a real Let's Encrypt certificate (otherwise the cert is self-signed on
-  the floating IP).
+- The real subdomains (DNS records pointing to 206.12.101.170) and the FiveX/Metabolomics
+  app ports, set in the Pulumi config and `infra/proxy/nginx/conf.d/`.
 - The SMTP relay on port 587 (port 25 is blocked on Alliance cloud).
-- **Caddy host ports**: the base `docker-compose.yml` currently uses 8080/8443 on
-  purpose, for local-server testing. Change to 80/443 before deploying to Arbutus
-  ([paper vs code](../analysis/paper-vs-code.md#docs-vs-code)).
+- **Caddy host ports** stay 8080/8443 on Arbutus: Nginx connects to `192.168.52.49:8443`.
 
 ## Scaling
 
 To move the worker to its own VM: expose Postgres and Redis on the private network,
-add the new VM to `internal_sg`, and point `REDIS_URL`/`DATABASE_URL_SYNC` at them.
+add a rule for them to `dietnet-sg`, and point `REDIS_URL`/`DATABASE_URL_SYNC` at them.
 No code changes are needed.
 
 ## See also

@@ -1,9 +1,18 @@
 {
-	# Let's Encrypt / ACME email comes from the ACME_EMAIL env var if set.
-	email {$ACME_EMAIL:admin@example.org}
+	servers {
+		# Only these sources may set X-Forwarded-For; from anyone else Caddy
+		# overwrites it with the real peer IP (the backend's client_ip() reads
+		# its first entry). Arbutus: the reverse-proxy, 192.168.52.179/32.
+		trusted_proxies static {$TRUSTED_PROXIES:127.0.0.1/32}
+	}
 }
 
 {$DOMAIN:localhost} {
+	# Public TLS is terminated by Nginx on the reverse-proxy (Let's Encrypt);
+	# this cert, from Caddy's own CA, encrypts the private hop and Nginx
+	# verifies it against that CA's root (DEPLOYMENT.md, Arbutus).
+	tls internal
+
 	encode gzip
 
 	# FastAPI backend under /api/*, prefix stripped before proxying.
