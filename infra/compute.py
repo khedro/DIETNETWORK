@@ -1,8 +1,8 @@
-"""Adopts the existing VMs: puts each VM's port in its security groups, attaches the
-encrypted data volume to the DietNet VM, and renders DietNet's bootstrap script.
+"""Adopts the existing DietNet VM: puts its port in the infra team's security groups,
+attaches the encrypted data volume, and renders DietNet's bootstrap script.
 
-The VMs themselves are not Pulumi resources -- they were created by hand and are only
-looked up by private IP, so `pulumi up`/`destroy` can never replace or delete them."""
+The VM itself is not a Pulumi resource -- it was created by hand and is only looked up
+by private IP, so `pulumi up`/`destroy` can never replace or delete it."""
 import pathlib
 
 import pulumi
@@ -18,22 +18,17 @@ def _render_user_data(values: dict) -> str:
     return text
 
 
-def attach_security_groups(network_id, proxy_ip, proxy_sg, services, service_sgs):
-    """enforce=True makes these the port's only groups, which removes `default`.
-    Returns {name: port lookup result} for the proxy and every service."""
-    ports = {"proxy": openstack.networking.get_port(network_id=network_id, fixed_ip=proxy_ip)}
-    groups = {"proxy": proxy_sg}
-    for name, svc in services.items():
-        ports[name] = openstack.networking.get_port(network_id=network_id, fixed_ip=svc["ip"])
-        groups[name] = service_sgs[name]
-    for name, port in ports.items():
-        openstack.networking.PortSecGroupAssociate(
-            f"{name}-port-sgs",
-            port_id=port.id,
-            security_group_ids=[groups[name].id],
-            enforce=True,
-        )
-    return ports
+def attach_security_groups(network_id, dietnet_ip, security_group_ids):
+    """Puts the DietNet VM's port in exactly these groups; enforce=True removes any
+    other group, including `default`. No other VM's port is touched."""
+    port = openstack.networking.get_port(network_id=network_id, fixed_ip=dietnet_ip)
+    openstack.networking.PortSecGroupAssociate(
+        "dietnet-port-sgs",
+        port_id=port.id,
+        security_group_ids=security_group_ids,
+        enforce=True,
+    )
+    return port
 
 
 def attach_data_volume(instance_id: str, data_volume: openstack.blockstorage.Volume):

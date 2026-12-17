@@ -25,17 +25,20 @@ Four existing VMs on 192.168.52.0/24:
 Nginx routes by subdomain and re-encrypts to DietNet's Caddy (`tls internal`, port 8443),
 verifying Caddy's root certificate.
 
-`pulumi up` does not create VMs. It looks up their ports by IP and:
-- creates one security group per role: `proxy-sg`, plus a `<service>-sg` for each backend
-  that admits only `proxy-sg`;
-- makes those the ports' only groups (`enforce=True`, which removes `default`);
+The VMs, network, proxy and security groups follow the infra team's conventions
+(Raphaël Poujol): no floating IP for DietNet, `admin-ssh-private` for SSH and
+`app-dietnet` for app traffic from the proxy.
+
+`pulumi up` touches only the DietNet VM. It does not create VMs or security groups. It:
+- looks up those two groups and makes them the DietNet port's only groups (`enforce=True`,
+  which removes `default`);
 - creates and attaches the **encrypted** Cinder volume;
 - exports the secret bootstrap script `dietnet_bootstrap`.
 
 That script, run over `ssh -J`, installs Docker, mounts the volume by its Cinder ID,
 clones `gitRef`, writes `.env`, runs `docker compose up`, and applies the host firewall
-(`infra/scripts/backend_firewall.sh`). The proxy is set up with `infra/proxy/setup.sh`
-and `add_site.sh`. Offline check: `python -m pytest infra/test_infra.py`. Secrets are
+(`infra/scripts/backend_firewall.sh`). `infra/proxy/add_site.sh` adds DietNet to the live
+proxy without touching other sites. Offline check: `python -m pytest infra/test_infra.py`. Secrets are
 set only with `pulumi config set --secret`.
 
 ## Data on disk and schema migrations
@@ -76,7 +79,7 @@ set only with `pulumi config set --secret`.
 ## Scaling
 
 To move the worker to its own VM: expose Postgres and Redis on the private network,
-add a rule for them to `dietnet-sg`, and point `REDIS_URL`/`DATABASE_URL_SYNC` at them.
+ask the infra team for a group admitting them, and point `REDIS_URL`/`DATABASE_URL_SYNC` at them.
 No code changes are needed.
 
 ## See also

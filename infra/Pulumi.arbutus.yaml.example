@@ -1,8 +1,8 @@
 # Copy to Pulumi.arbutus.yaml, then run `pulumi stack select arbutus`
 # (create it first with `pulumi stack init arbutus`).
 #
-# The VMs and their network already exist; this stack only adds the security groups,
-# the encrypted DietNet data volume and DietNet's bootstrap script (DEPLOYMENT.md).
+# The VMs and their network already exist; this stack touches only the DietNet VM: its
+# security groups, its encrypted data volume and its bootstrap script (DEPLOYMENT.md).
 #
 # Secrets MUST be set with --secret so they're encrypted at rest, e.g.:
 #   pulumi config set --secret dietnet-platform:dbPassword "$(openssl rand -base64 32)"
@@ -16,25 +16,17 @@ config:
   dietnet-platform:externalNetworkName: "Public-Network" # `openstack network list --external`
 
   # --- The existing VMs, by private IP ---
-  dietnet-platform:proxyIp: "192.168.52.179"
-  dietnet-platform:services:
-    dietnet:
-      ip: "192.168.52.49"
-      port: 8443          # Caddy's HTTPS port in docker-compose.yml
-    fivex:
-      ip: "192.168.52.162"
-      port: 8000          # TBD: FiveX's app port
-    metabolomics:
-      ip: "192.168.52.213"
-      port: 8000          # TBD: Metabolomics' app port
+  dietnet-platform:proxyIp: "192.168.52.179"   # trusted for X-Forwarded-For; the only host allowed in
+  dietnet-platform:dietnetIp: "192.168.52.49"
 
-  # SSH to the bastion. Include the IP you run `pulumi up` from, or you lock
-  # yourself out (recovery: the Horizon console). Never 0.0.0.0/0.
-  dietnet-platform:adminCidrs:
-    - "203.0.113.4/32"
+  # The infra team's groups for DietNet (looked up, never created). app-dietnet must
+  # allow TCP 8443 from the reverse-proxy; admin-ssh-private SSH from the bastion.
+  dietnet-platform:dietnetSecurityGroups:
+    - "admin-ssh-private"
+    - "app-dietnet"
 
   # --- DietNet ---
-  dietnet-platform:dietnetDomain: "dietnet.example.org"  # DNS A record -> 206.12.101.170
+  dietnet-platform:dietnetDomain: "dietnet.mhi-omics.org"  # TBD with Raphaël; DNS A record -> 206.12.101.170
   dietnet-platform:volumeSizeGb: "150"
   dietnet-platform:volumeType: "Encrypted-LUKS"  # `openstack volume type show <name>`: must be encrypted
   dietnet-platform:gitRepoUrl: "https://github.com/HussinLab/DIETNETWORK.git"

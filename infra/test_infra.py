@@ -1,6 +1,7 @@
 """Offline check of the Pulumi program with mocked OpenStack (no credentials, no CLI):
     cd infra && python -m pytest -q test_infra.py
 Asserts the security properties DEPLOYMENT.md relies on."""
+import asyncio
 import json
 import os
 
@@ -9,12 +10,7 @@ import pulumi
 PROJECT = "dietnet-platform"
 CONFIG = {
     "proxyIp": "192.168.52.179",
-    "services": {
-        "dietnet": {"ip": "192.168.52.49", "port": 8443},
-        "fivex": {"ip": "192.168.52.162", "port": 8000},
-        "metabolomics": {"ip": "192.168.52.213", "port": 8001},
-    },
-    "adminCidrs": ["203.0.113.4/32"],
+    "dietnetIp": "192.168.52.49",
     "reuseExistingNetwork": "true",
     "networkName": "net",
     "subnetName": "subnet",
@@ -42,12 +38,16 @@ class Mocks(pulumi.runtime.Mocks):
         if args.token == "openstack:networking/getPort:getPort":
             ip = args.args["fixedIp"]
             return {"id": f"port-{ip}", "deviceId": f"vm-{ip}"}
+        if args.token == "openstack:networking/getSecGroup:getSecGroup":
+            return {"id": "sg-" + args.args["name"]}
         return {"id": args.token.rsplit(":", 1)[-1]}
 
 
 os.environ["PULUMI_CONFIG"] = json.dumps(
     {f"{PROJECT}:{k}": v if isinstance(v, str) else json.dumps(v) for k, v in CONFIG.items()}
 )
+# Python >= 3.12 no longer creates a default event loop; Pulumi's mocks need one.
+asyncio.set_event_loop(asyncio.new_event_loop())
 pulumi.runtime.set_mocks(Mocks(), project=PROJECT, stack="test", preview=False)
 
 import importlib.util  # noqa: E402
@@ -74,33 +74,25 @@ def test_no_vm_or_floating_ip_is_managed():
 
 
 @pulumi.runtime.test
-def test_every_port_gets_only_its_own_group():
+def test_only_dietnet_port_gets_the_infra_teams_groups():
     def check(_):
+        assert not _of("openstack:networking/secGroup:SecGroup")  # creates no group
+        assert not _of("openstack:networking/secGroupRule:SecGroupRule")
         assocs = _of("openstack:networking/portSecGroupAssociate:PortSecGroupAssociate")
-        assert {a.inputs["portId"] for a in assocs} == {
-            "port-192.168.52.179", "port-192.168.52.49", "port-192.168.52.162", "port-192.168.52.213"
-        }
-        for a in assocs:
-            assert a.inputs["enforce"] is True  # strips `default`
-            assert len(a.inputs["securityGroupIds"]) == 1
+        assert len(assocs) == 1  # proxy, FiveX, Metabolomics untouched
+        a = assocs[0].inputs
+        assert a["portId"] == "port-192.168.52.49"
+        assert a["enforce"] is True  # strips `default`
+        assert a["securityGroupIds"] == ["sg-admin-ssh-private", "sg-app-dietnet"]
 
     return program.data_volume.id.apply(check)
 
 
 @pulumi.runtime.test
-def test_backends_admit_only_the_proxy_group():
+def test_volume_attached_to_dietnet_vm():
     def check(_):
-        rules = _of("openstack:networking/secGroupRule:SecGroupRule")
-        proxy_rules = [r for r in rules if r.inputs["securityGroupId"] == "proxy-sg_id"]
-        backend_rules = [r for r in rules if r.inputs["securityGroupId"] != "proxy-sg_id"]
-        assert len(backend_rules) == 6  # app port + SSH, for each of 3 services
-        for r in backend_rules:
-            assert r.inputs["remoteGroupId"] == "proxy-sg_id"
-            assert "remoteIpPrefix" not in r.inputs
-        ssh = [r for r in proxy_rules if r.inputs["portRangeMin"] == 22]
-        assert [r.inputs["remoteIpPrefix"] for r in ssh] == ["203.0.113.4/32"]
-        ports = sorted(r.inputs["portRangeMin"] for r in backend_rules)
-        assert ports == [22, 22, 22, 8000, 8001, 8443]
+        (att,) = _of("openstack:compute/volumeAttach:VolumeAttach")
+        assert att.inputs["instanceId"] == "vm-192.168.52.49"
 
     return program.data_volume.id.apply(check)
 
@@ -115,17 +107,3 @@ def test_bootstrap_is_fully_rendered():
         assert "FRONTEND_URL=https://dietnet.example.org" in script
 
     return program.bootstrap.apply(check)
-
-
-def test_rejects_world_open_ssh():
-    from security_groups import create_security_groups
-
-    class Cfg:
-        def require_object(self, _):
-            return ["0.0.0.0/0"]
-
-    try:
-        create_security_groups(Cfg(), {})
-    except ValueError:
-        return
-    raise AssertionError("0.0.0.0/0 admin CIDR was accepted")

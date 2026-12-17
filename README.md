@@ -264,7 +264,7 @@ browser ──HTTPS──▶ caddy ──▶ frontend   (web pages)
 | `docker-compose.yml`, `Caddyfile` | The running stack: caddy, frontend, backend, worker, beat, postgres, redis (+ mailhog in test setups) |
 | `docker-compose.local-test.yml`, `localDeployICM.sh` | Deploy on a shared server (ports 8080/8443, MailHog instead of real email) |
 | `docker-compose.dev.yml` | Laptop development without TLS |
-| `infra/` | Arbutus: Pulumi (security groups, encrypted volume), Nginx reverse-proxy config, host firewall scripts |
+| `infra/` | Arbutus: Pulumi (DietNet's security groups and encrypted volume), DietNet's site for the shared Nginx proxy, host firewall script |
 | `tests/` | API checks (`run_all.sh`) and a 12-user browser simulation (`e2e/run.sh`) |
 | `docs/` | Team specification, publication, architecture diagram |
 | `wiki/` | Notes maintained by an LLM agent about the model and the platform |

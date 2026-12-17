@@ -178,4 +178,8 @@ rewritten README "Web platform" section, DEPLOYMENT.md and TESTING.md.
   bootstrap script; Nginx proxy, re-encrypted hop to Caddy, host firewalls.
 - analysis/paper-vs-code: the "switch Caddy to 80/443" item is resolved (8443 behind Nginx).
 
+## [2026-12-17] ingest | DietNet adopts the infra team's security groups
+- code/deployment: Pulumi now uses the existing `admin-ssh-private` and `app-dietnet`
+  groups on the DietNet port only; proxy-wide setup removed (the proxy is shared and live).
+
 Older log entries are left as written; they describe the repo as it was on their date.
