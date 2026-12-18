@@ -1,31 +1,29 @@
-"""Encrypted Cinder volume for user data (uploads/results) + Postgres.
-`volume_type` must name an encrypted type available in your Arbutus
-project (`openstack volume type list`) -- Arbutus commonly offers a
-LUKS-encrypted type; ask your project's Alliance support contact if
-unsure which name to use.
+"""DietNet's data volume (uploads/results + Postgres). It already exists (`dietnet-data`,
+created by the first deploy); `importIds` adopts it, and protect=True means Pulumi can
+never delete it.
 
-There is deliberately no `pulumi up`-time check that the named type is
-actually encrypted: pulumi_openstack's `blockstorage` module (checked
-against v4.x) exposes no data source to look up an *existing* volume
-type's properties (only a resource for admin-*creating* one), and Cinder's
-volume-type encryption association is a separate API this provider
-doesn't surface at all -- so there is no reliable value to assert against
-even with a lookup. This is enforced by operator diligence, not code:
-verify with `openstack volume type show <name>` before `pulumi up` (look
-for its encryption association), and see DEPLOYMENT.md's "Open items"
-list. Don't add a check here that only inspects `extra_specs` for
-something that looks encryption-related -- that key isn't standardized
-across OpenStack deployments and a false pass would be worse than no
-check at all."""
+Arbutus offers no encrypted volume type (`openstack volume type list`: rbd1,
+high_performance), so the data is encrypted inside the VM with LUKS by the bootstrap
+(cloud-init/user_data.sh.tmpl). The description below is kept as the live volume has it,
+because an import must match exactly; LUKS makes it true."""
 import pulumi
 import pulumi_openstack as openstack
 
 
-def create_data_volume(config: pulumi.Config) -> openstack.blockstorage.Volume:
-    return openstack.blockstorage.Volume(
-        "dietnet-data-volume",
+def data_volume(config: pulumi.Config, instance_id: str):
+    ids = config.get_object("importIds") or {}
+    volume = openstack.blockstorage.Volume(
+        "dietnet-data",
         name="dietnet-data",
         description="Encrypted volume: per-user uploads/results + Postgres data (30-day retention)",
-        size=config.get_int("volumeSizeGb") or 150,
-        volume_type=config.require("volumeType"),
+        size=config.get_int("volumeSizeGb") or 50,
+        volume_type=config.get("volumeType") or "rbd1",
+        opts=pulumi.ResourceOptions(import_=ids.get("dietnet-data"), protect=True),
     )
+    openstack.compute.VolumeAttach(
+        "dietnet-data-attach",
+        instance_id=instance_id,
+        volume_id=volume.id,
+        opts=pulumi.ResourceOptions(import_=ids.get("dietnet-data-attach")),
+    )
+    return volume

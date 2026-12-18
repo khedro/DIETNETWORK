@@ -134,6 +134,7 @@ services:
       - "8443:443"
     environment:
       DOMAIN: ${DOMAIN:-localhost}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

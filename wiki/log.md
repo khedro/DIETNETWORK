@@ -172,4 +172,19 @@ rewritten README "Web platform" section, DEPLOYMENT.md and TESTING.md.
 - analysis/paper-vs-code: README usage now matches; resolved doc errors removed.
 - sources/repo-docs: deployPlan.md section removed; TESTING.md and README entries rewritten.
 - Paths: publication and specification moved to `docs/` (schema, publication, spec-status).
+## [2026-12-15] ingest | Arbutus deploy behind the shared Nginx reverse-proxy
+- code/deployment: Arbutus section rewritten. Pulumi adopts the existing VMs and manages
+  only the per-role security groups (`default` removed), the encrypted volume and the
+  bootstrap script; Nginx proxy, re-encrypted hop to Caddy, host firewalls.
+- analysis/paper-vs-code: the "switch Caddy to 80/443" item is resolved (8443 behind Nginx).
+
+## [2026-12-17] ingest | DietNet adopts the infra team's security groups
+- code/deployment: Pulumi now uses the existing `admin-ssh-private` and `app-dietnet`
+  groups on the DietNet port only; proxy-wide setup removed (the proxy is shared and live).
+
+## [2026-12-18] ingest | Arbutus inventory and adoption into Pulumi
+- code/deployment: real inventory (3 VMs; no Metabolomics; FiveX at .41); Pulumi adopts
+  the existing groups and `dietnet-data`, adds `app-dietnet`; LUKS in the VM because
+  Arbutus has no encrypted volume type.
+
 Older log entries are left as written; they describe the repo as it was on their date.

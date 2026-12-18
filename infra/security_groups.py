@@ -1,86 +1,68 @@
 """
-Least-privilege security groups:
-  - 443 and 80 open to the world (80 only for ACME HTTP-01 / redirect).
-  - 22 restricted to the admin CIDR only.
-  - Postgres/Redis: no ingress from outside; only reachable within the
-    `internal` security group.
+The project's security groups, one per role (DEPLOYMENT.md, "Network security"):
+  - web-public:        80/443 from anywhere                 (reverse-proxy)
+  - admin-ssh-public:  22 from each admin's IP              (reverse-proxy, the bastion)
+  - admin-ssh-private: 22 from the reverse-proxy only       (every backend)
+  - app-<service>:     the service's port, from the proxy   (that backend)
+No group admits its own members, so the backends cannot reach each other.
 
-Note: in the current single-VM topology, docker-compose already keeps
-Postgres/Redis unbound from the host (no -p flag), so no packet for 5432
-or 6432 ever reaches the OpenStack network layer regardless of this group.
-The `internal` security group is what will matter once the worker moves
-to its own instance (the "no code changes" scaling path in DEPLOYMENT.md) --
-at that point Postgres/Redis get real host-bound ports and this group is
-the only thing standing between them and the internet.
+Most of these existed before this program (created by hand); `importIds` in the stack
+config maps each logical name below to the existing OpenStack ID, so the first
+`pulumi up` adopts them instead of creating duplicates. An import only succeeds when
+the code matches the live resource exactly -- names and descriptions included.
 """
 import pulumi
 import pulumi_openstack as openstack
 
 
-def create_security_groups(config: pulumi.Config):
-    admin_cidr = config.require("adminCidr")
+def _opts(import_ids: dict, name: str, protect: bool = False) -> pulumi.ResourceOptions:
+    return pulumi.ResourceOptions(import_=import_ids.get(name), protect=protect)
 
-    web_sg = openstack.networking.SecGroup(
-        "dietnet-web-sg",
-        name="dietnet-web-sg",
-        description="Public HTTP/HTTPS; SSH restricted to admin CIDR",
-    )
-    openstack.networking.SecGroupRule(
-        "web-sg-http",
-        security_group_id=web_sg.id,
-        direction="ingress",
-        ethertype="IPv4",
-        protocol="tcp",
-        port_range_min=80,
-        port_range_max=80,
-        remote_ip_prefix="0.0.0.0/0",
-        description="ACME HTTP-01 challenge + HTTP->HTTPS redirect",
-    )
-    openstack.networking.SecGroupRule(
-        "web-sg-https",
-        security_group_id=web_sg.id,
-        direction="ingress",
-        ethertype="IPv4",
-        protocol="tcp",
-        port_range_min=443,
-        port_range_max=443,
-        remote_ip_prefix="0.0.0.0/0",
-    )
-    openstack.networking.SecGroupRule(
-        "web-sg-ssh",
-        security_group_id=web_sg.id,
-        direction="ingress",
-        ethertype="IPv4",
-        protocol="tcp",
-        port_range_min=22,
-        port_range_max=22,
-        remote_ip_prefix=admin_cidr,
+
+def _group(name, description, import_ids):
+    # protect: deleting a group in use would cut that VM off.
+    return openstack.networking.SecGroup(
+        name, name=name, description=description, opts=_opts(import_ids, name, protect=True)
     )
 
-    internal_sg = openstack.networking.SecGroup(
-        "dietnet-internal-sg",
-        name="dietnet-internal-sg",
-        description="Postgres/Redis: ingress only from members of this same group",
-    )
-    openstack.networking.SecGroupRule(
-        "internal-sg-postgres",
-        security_group_id=internal_sg.id,
+
+def _tcp_in(name, sg, port, cidr, description, import_ids):
+    return openstack.networking.SecGroupRule(
+        name,
+        security_group_id=sg.id,
         direction="ingress",
         ethertype="IPv4",
         protocol="tcp",
-        port_range_min=5432,
-        port_range_max=5432,
-        remote_group_id=internal_sg.id,
-    )
-    openstack.networking.SecGroupRule(
-        "internal-sg-redis",
-        security_group_id=internal_sg.id,
-        direction="ingress",
-        ethertype="IPv4",
-        protocol="tcp",
-        port_range_min=6379,
-        port_range_max=6379,
-        remote_group_id=internal_sg.id,
+        port_range_min=port,
+        port_range_max=port,
+        remote_ip_prefix=cidr,
+        description=description,
+        opts=_opts(import_ids, name),
     )
 
-    return web_sg, internal_sg
+
+def create_security_groups(config: pulumi.Config, proxy_ip: str, services: dict) -> dict:
+    """Returns {group name: SecGroup}."""
+    ids = config.get_object("importIds") or {}
+    admins = config.require_object("adminSshCidrs")  # [{cidr, description}]
+    if not admins or any(a["cidr"] in ("0.0.0.0/0", "::/0") for a in admins):
+        raise ValueError("adminSshCidrs must list admin IPs, never 0.0.0.0/0")
+    proxy = f"{proxy_ip}/32"
+
+    web = _group("web-public", "Public HTTP and HTTPS access to Nginx reverse proxy", ids)
+    _tcp_in("web-public-80", web, 80, "0.0.0.0/0", "", ids)
+    _tcp_in("web-public-443", web, 443, "0.0.0.0/0", "", ids)
+
+    ssh_public = _group("admin-ssh-public", "Public SSH access for authorized MHI-OMICS administrators", ids)
+    for a in admins:
+        _tcp_in(f"admin-ssh-public-{a['cidr']}", ssh_public, 22, a["cidr"], a.get("description", ""), ids)
+
+    ssh_private = _group("admin-ssh-private", "SSH access to backend VMs through the reverse proxy", ids)
+    _tcp_in("admin-ssh-private-22", ssh_private, 22, proxy, "SSH through the reverse proxy", ids)
+
+    groups = {"web-public": web, "admin-ssh-public": ssh_public, "admin-ssh-private": ssh_private}
+    for svc, s in services.items():
+        g = _group(f"app-{svc}", f"{s['label']} application access from reverse proxy", ids)
+        _tcp_in(f"app-{svc}-{s['port']}", g, int(s["port"]), proxy, s["ruleDescription"], ids)
+        groups[f"app-{svc}"] = g
+    return groups

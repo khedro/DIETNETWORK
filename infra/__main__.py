@@ -1,53 +1,39 @@
 """
-Pulumi program that provisions the Diet Network platform on Arbutus
-(OpenStack); see DEPLOYMENT.md.
+Pulumi program for the Arbutus project behind the shared reverse-proxy; see DEPLOYMENT.md.
 
-Auth: the `openstack` provider is configured via an Application Credential
-in clouds.yaml, referenced through the `openstack:cloud` config value (see
-infra/clouds.yaml.example) -- never a personal password, never committed.
+The VMs (reverse-proxy, FiveX, DietNet) and their network already exist and are only
+looked up. This program owns what is around them:
+  - the security groups and their rules (security_groups.py), adopted via `importIds`;
+  - which groups each VM port is in (`enforce=True`, so never `default`);
+  - DietNet's data volume and its attachment (storage.py), adopted and protected;
+  - DietNet's bootstrap script (secret output `dietnet_bootstrap`).
 
-Run:
-    cd infra
-    python -m venv venv && source venv/bin/activate && pip install -r requirements.txt
-    pulumi stack init arbutus
-    cp Pulumi.arbutus.yaml.example Pulumi.arbutus.yaml   # then edit + set secrets
-    pulumi up
+Auth: an Application Credential in clouds.yaml (OS_CLIENT_CONFIG_FILE, OS_CLOUD) --
+never a personal password, never committed.
 """
 import pulumi
+import pulumi_openstack as openstack
 
-from compute import create_instance, create_keypair
-from network import get_or_create_network
+from compute import attach_security_groups, render_dietnet_bootstrap
 from security_groups import create_security_groups
-from storage import create_data_volume
+from storage import data_volume
 
 config = pulumi.Config()
+proxy_ip = config.require("proxyIp")
+services = config.require_object("services")  # {name: {ip, port, label, ruleDescription}}; needs "dietnet"
 
-network_id, subnet_id, external_network_id, _router_iface = get_or_create_network(config)
-web_sg, internal_sg = create_security_groups(config)
-data_volume = create_data_volume(config)
-keypair = create_keypair(config)
+network_id = openstack.networking.get_network(name=config.require("networkName")).id
+sg = create_security_groups(config, proxy_ip, services)
 
-instance, floating_ip = create_instance(
-    config=config,
-    network_id=network_id,
-    subnet_id=subnet_id,
-    external_network_id=external_network_id,
-    web_sg=web_sg,
-    internal_sg=internal_sg,
-    keypair=keypair,
-    data_volume=data_volume,
-)
+assignments = {proxy_ip: [sg["web-public"], sg["admin-ssh-public"]]}
+for name, s in services.items():
+    assignments[s["ip"]] = [sg[f"app-{name}"], sg["admin-ssh-private"]]
+ports = attach_security_groups(network_id, assignments)
 
-pulumi.export("floating_ip", floating_ip.address)
-pulumi.export("instance_id", instance.id)
-pulumi.export("data_volume_id", data_volume.id)
-pulumi.export(
-    "ssh_command",
-    floating_ip.address.apply(lambda ip: f"ssh -i <path-to-private-key> ubuntu@{ip}"),
-)
-pulumi.export(
-    "app_url",
-    pulumi.Output.from_input((config.get("domain") or "")).apply(
-        lambda d: f"https://{d}" if d else floating_ip.address.apply(lambda ip: f"https://{ip}")
-    ),
-)
+volume = data_volume(config, ports[services["dietnet"]["ip"]].device_id)
+bootstrap = render_dietnet_bootstrap(config, proxy_ip, volume)
+
+pulumi.export("security_group_ids", {name: g.id for name, g in sg.items()})
+pulumi.export("data_volume_id", volume.id)
+pulumi.export("dietnet_bootstrap", bootstrap)
+pulumi.export("app_url", f"https://{config.require('dietnetDomain')}")

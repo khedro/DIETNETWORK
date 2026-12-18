@@ -2,7 +2,7 @@
 title: Deployment modes
 type: code
 sources: [code]
-updated: 2026-12-02
+updated: 2026-12-18
 ---
 
 # Deployment modes
@@ -14,16 +14,37 @@ One base compose file and three ways to run it
 |---|---|---|
 | Dev (laptop) | `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build` | No Caddy/TLS; frontend :5173 and API :8000 are separate origins; MailHog at :8025; CAPTCHA test key |
 | Local test (shared server, e.g. ICM) | `./localDeployICM.sh` (wraps the `docker-compose.local-test.yml` overlay) | Ports 8080/8443, self-signed cert, MailHog, CAPTCHA off. Same container topology |
-| Arbutus (production) | `cd infra && pulumi up` | — |
+| Arbutus (production) | `cd infra && pulumi up`, then the proxy and bootstrap steps in DEPLOYMENT.md | — |
 
-## Arbutus via Pulumi
+## Arbutus: behind the shared reverse-proxy
 
-`pulumi up` provisions network, two least-privilege security groups (22 only from
-`adminCidr`), an **encrypted** Cinder volume, keypair, floating IP, and one CPU VM.
-Cloud-init installs Docker, mounts the volume at `/mnt/data`, clones `gitRepoUrl@gitRef`,
-writes `.env` from Pulumi config, and runs `docker compose up -d --build`. Follow
-progress in `/var/log/dietnet-bootstrap.log`. Secrets are set only with
-`pulumi config set --secret`.
+Three VMs on `def-hussinju-dev-network` (192.168.52.0/24), all on persistent `p` flavors
+(inventory 2026-12-18):
+- `reverse-proxy` .179 (floating IP 206.12.101.170): Nginx + certbot + SSH bastion;
+- `fivex-new` .41, live at `eqtlbrowser-cag.mhi-omics.org`;
+- `dietnet-instance` .49.
+
+There is no Metabolomics VM, despite older diagrams.
+
+Pulumi only looks the VMs up. It owns the security groups, one per role
+(`web-public`, `admin-ssh-public`, `admin-ssh-private`, `app-<service>`), with no group
+admitting its own members. It also owns each port's groups (`enforce=True`, so never
+`default`) and the protected `dietnet-data` volume. The existing groups and the volume
+were adopted with `importIds`. Arbutus has no encrypted volume type (`rbd1`,
+`high_performance`), so the bootstrap LUKS-encrypts `dietnet-data` inside the VM, with
+the key on the root disk.
+
+The secret bootstrap, run over `ssh -J`:
+- installs Docker;
+- encrypts and mounts the volume (it refuses to erase an existing filesystem unless
+  `WIPE_DATA_VOLUME=yes`);
+- clones `gitRef`, writes `.env`, runs `docker compose up`;
+- applies the host firewall (`infra/scripts/backend_firewall.sh`).
+
+`infra/proxy/add_site.sh` adds DietNet to the live proxy without touching other sites.
+Tooling: `uv` (`infra/pyproject.toml`), Pulumi state in a local file backend. Offline
+check: `python -m pytest infra/test_infra.py`. Secrets are
+set only with `pulumi config set --secret`.
 
 ## Data on disk and schema migrations
 
@@ -53,19 +74,17 @@ progress in `/var/log/dietnet-bootstrap.log`. Secrets are set only with
 
 ## Things to verify by hand
 
-- `volumeType` really is an encrypted type. Nothing in the deploy checks it, and the
-  encryption-at-rest guarantee depends on it.
-- A domain for a real Let's Encrypt certificate (otherwise the cert is self-signed on
-  the floating IP).
+- Encryption at rest is LUKS inside the DietNet VM; keep a copy of
+  `/etc/luks/dietnet-data.key` off the VM.
+- The real subdomains (DNS records pointing to 206.12.101.170) and the FiveX/Metabolomics
+  app ports, set in the Pulumi config and `infra/proxy/nginx/conf.d/`.
 - The SMTP relay on port 587 (port 25 is blocked on Alliance cloud).
-- **Caddy host ports**: the base `docker-compose.yml` currently uses 8080/8443 on
-  purpose, for local-server testing. Change to 80/443 before deploying to Arbutus
-  ([paper vs code](../analysis/paper-vs-code.md#docs-vs-code)).
+- **Caddy host ports** stay 8080/8443 on Arbutus: Nginx connects to `192.168.52.49:8443`.
 
 ## Scaling
 
 To move the worker to its own VM: expose Postgres and Redis on the private network,
-add the new VM to `internal_sg`, and point `REDIS_URL`/`DATABASE_URL_SYNC` at them.
+add an `app-` group admitting them (`infra/security_groups.py`), and point `REDIS_URL`/`DATABASE_URL_SYNC` at them.
 No code changes are needed.
 
 ## See also

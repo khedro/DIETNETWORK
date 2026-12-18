@@ -60,14 +60,9 @@ be listed exhaustively. Files were read by known paths. Re-check these with a li
 - `train.py` header comment lists `learning_rate`; the model reads `lr_aux` and `lr_main`.
 - `mainloop_utils.py` Theano helpers reference classes that no longer exist and use
   `n_targets=26`. Dead code.
-- **Caddy ports:** [docker-compose.yml:131-132](../../docker-compose.yml#L131-L132) hard-codes
-  `8080:80`/`8443:443` in the base file. DEPLOYMENT.md says the base file is used
-  unchanged on Arbutus and that only the local-test setup uses 8080/8443. **Intentional
-  for now** (2026-09-28): the owner is testing on a local server. **Before a real Arbutus
-  deploy, switch these to `80:80`/`443:443`**; otherwise production listens on
-  8080/8443 and ACME HTTP-01 on port 80 fails.
-- Cloud-init does not override the Caddy ports (checked 2026-10-30), so the 80/443
-  switch above is still needed before Arbutus.
+- **Caddy ports:** resolved 2026-12-15. On Arbutus, Caddy stays on 8080/8443 behind the
+  shared Nginx reverse-proxy, which holds the public Let's Encrypt cert and connects to
+  `192.168.52.49:8443` ([deployment](../code/deployment.md)).
 - `infer.sh`'s `*_predictions.txt` uses a 14/15 continent cut-off; the platform's results
   table uses 12/15 ([ensemble](../concepts/ensemble.md#on-the-web-platform)).
 
