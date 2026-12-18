@@ -2,7 +2,7 @@
 title: Deployment modes
 type: code
 sources: [code]
-updated: 2026-12-15
+updated: 2026-12-18
 ---
 
 # Deployment modes
@@ -18,27 +18,32 @@ One base compose file and three ways to run it
 
 ## Arbutus: behind the shared reverse-proxy
 
-Four existing VMs on 192.168.52.0/24:
-- the reverse-proxy 192.168.52.179 (floating IP 206.12.101.170: Nginx + certbot + SSH bastion);
-- DietNet .49, FiveX .162 and Metabolomics .213.
+Three VMs on `def-hussinju-dev-network` (192.168.52.0/24), all on persistent `p` flavors
+(inventory 2026-12-18):
+- `reverse-proxy` .179 (floating IP 206.12.101.170): Nginx + certbot + SSH bastion;
+- `fivex-new` .41, live at `eqtlbrowser-cag.mhi-omics.org`;
+- `dietnet-instance` .49.
 
-Nginx routes by subdomain and re-encrypts to DietNet's Caddy (`tls internal`, port 8443),
-verifying Caddy's root certificate.
+There is no Metabolomics VM, despite older diagrams.
 
-The VMs, network, proxy and security groups follow the infra team's conventions
-(Raphaël Poujol): no floating IP for DietNet, `admin-ssh-private` for SSH and
-`app-dietnet` for app traffic from the proxy.
+Pulumi only looks the VMs up. It owns the security groups, one per role
+(`web-public`, `admin-ssh-public`, `admin-ssh-private`, `app-<service>`), with no group
+admitting its own members. It also owns each port's groups (`enforce=True`, so never
+`default`) and the protected `dietnet-data` volume. The existing groups and the volume
+were adopted with `importIds`. Arbutus has no encrypted volume type (`rbd1`,
+`high_performance`), so the bootstrap LUKS-encrypts `dietnet-data` inside the VM, with
+the key on the root disk.
 
-`pulumi up` touches only the DietNet VM. It does not create VMs or security groups. It:
-- looks up those two groups and makes them the DietNet port's only groups (`enforce=True`,
-  which removes `default`);
-- creates and attaches the **encrypted** Cinder volume;
-- exports the secret bootstrap script `dietnet_bootstrap`.
+The secret bootstrap, run over `ssh -J`:
+- installs Docker;
+- encrypts and mounts the volume (it refuses to erase an existing filesystem unless
+  `WIPE_DATA_VOLUME=yes`);
+- clones `gitRef`, writes `.env`, runs `docker compose up`;
+- applies the host firewall (`infra/scripts/backend_firewall.sh`).
 
-That script, run over `ssh -J`, installs Docker, mounts the volume by its Cinder ID,
-clones `gitRef`, writes `.env`, runs `docker compose up`, and applies the host firewall
-(`infra/scripts/backend_firewall.sh`). `infra/proxy/add_site.sh` adds DietNet to the live
-proxy without touching other sites. Offline check: `python -m pytest infra/test_infra.py`. Secrets are
+`infra/proxy/add_site.sh` adds DietNet to the live proxy without touching other sites.
+Tooling: `uv` (`infra/pyproject.toml`), Pulumi state in a local file backend. Offline
+check: `python -m pytest infra/test_infra.py`. Secrets are
 set only with `pulumi config set --secret`.
 
 ## Data on disk and schema migrations
@@ -69,8 +74,8 @@ set only with `pulumi config set --secret`.
 
 ## Things to verify by hand
 
-- `volumeType` really is an encrypted type. Nothing in the deploy checks it, and the
-  encryption-at-rest guarantee depends on it.
+- Encryption at rest is LUKS inside the DietNet VM; keep a copy of
+  `/etc/luks/dietnet-data.key` off the VM.
 - The real subdomains (DNS records pointing to 206.12.101.170) and the FiveX/Metabolomics
   app ports, set in the Pulumi config and `infra/proxy/nginx/conf.d/`.
 - The SMTP relay on port 587 (port 25 is blocked on Alliance cloud).
@@ -79,7 +84,7 @@ set only with `pulumi config set --secret`.
 ## Scaling
 
 To move the worker to its own VM: expose Postgres and Redis on the private network,
-ask the infra team for a group admitting them, and point `REDIS_URL`/`DATABASE_URL_SYNC` at them.
+add an `app-` group admitting them (`infra/security_groups.py`), and point `REDIS_URL`/`DATABASE_URL_SYNC` at them.
 No code changes are needed.
 
 ## See also

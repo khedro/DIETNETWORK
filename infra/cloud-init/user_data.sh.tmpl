@@ -1,7 +1,9 @@
 #!/bin/bash
 # Rendered by infra/compute.py from Pulumi config/secrets (secret output
 # `dietnet_bootstrap`). Run once as root on the existing DietNet VM:
-#   pulumi stack output --show-secrets dietnet_bootstrap | ssh -J ubuntu@<proxy> ubuntu@<dietnet> 'sudo bash'
+#   pulumi stack output --show-secrets dietnet_bootstrap | ssh -J <you>@<proxy> ubuntu@<dietnet> 'sudo bash'
+# Add WIPE_DATA_VOLUME=yes ('sudo WIPE_DATA_VOLUME=yes bash') only to erase an existing
+# unencrypted data volume.
 # Idempotent-ish: safe to re-run.
 set -euxo pipefail
 exec > >(tee -a /var/log/dietnet-bootstrap.log) 2>&1
@@ -25,7 +27,7 @@ apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin do
 systemctl enable --now docker
 
 # ---------------------------------------------------------------------
-# 2. Mount the encrypted Cinder data volume at /mnt/data
+# 2. Encrypt (LUKS) and mount the Cinder data volume at /mnt/data
 #    (created and attached by Pulumi; infra/storage.py)
 # ---------------------------------------------------------------------
 # Select the Cinder volume by its ID, never by device name: an existing VM may also
@@ -39,17 +41,47 @@ if [ ! -b "$DATA_DEV" ]; then
   exit 1
 fi
 
-if ! blkid "$DATA_DEV" > /dev/null 2>&1; then
-  echo "Formatting $DATA_DEV as ext4 (first boot only)..."
-  mkfs.ext4 -F "$DATA_DEV"
+# Arbutus has no encrypted volume type, so encrypt here with LUKS.
+# shortcut: the key file lives on the root disk -- this protects the data on the storage
+# cluster, in snapshots and on a detached volume, not against root on this VM. Upgrade:
+# Clevis/Tang (key served by the reverse-proxy) or a passphrase entered at boot.
+# Keep a copy of the key off the VM (password manager): without it the data is gone.
+apt-get install -y cryptsetup
+KEY=/etc/luks/dietnet-data.key
+if ! cryptsetup isLuks "$DATA_DEV"; then
+  if blkid "$DATA_DEV" > /dev/null 2>&1; then
+    if [ "${WIPE_DATA_VOLUME:-no}" != "yes" ]; then
+      echo "ERROR: $DATA_DEV already holds unencrypted data (an earlier deploy?)." >&2
+      echo "Back up what you need, then rerun with WIPE_DATA_VOLUME=yes to ERASE and encrypt it." >&2
+      exit 1
+    fi
+    echo "WIPE_DATA_VOLUME=yes: erasing $DATA_DEV to encrypt it"
+    [ -d /opt/dietnet-platform ] && (cd /opt/dietnet-platform && docker compose down) || true
+    umount /mnt/data 2>/dev/null || true
+    sed -i '\#[[:space:]]/mnt/data[[:space:]]#d' /etc/fstab
+    wipefs -a "$DATA_DEV"
+  fi
+  install -d -m 0700 /etc/luks
+  [ -f "$KEY" ] || (umask 077 && head -c 64 /dev/urandom > "$KEY")
+  cryptsetup luksFormat --type luks2 --batch-mode --key-file "$KEY" "$DATA_DEV"
+fi
+grep -q '^dietnet-data ' /etc/crypttab 2>/dev/null \
+  || echo "dietnet-data $DATA_DEV $KEY luks,discard" >> /etc/crypttab
+[ -e /dev/mapper/dietnet-data ] || cryptsetup open --key-file "$KEY" "$DATA_DEV" dietnet-data
+CRYPT_DEV=/dev/mapper/dietnet-data
+
+if ! blkid "$CRYPT_DEV" > /dev/null 2>&1; then
+  echo "Formatting $CRYPT_DEV as ext4 (first boot only)..."
+  mkfs.ext4 -F "$CRYPT_DEV"
 fi
 
 mkdir -p /mnt/data
-UUID=$(blkid -s UUID -o value "$DATA_DEV")
+UUID=$(blkid -s UUID -o value "$CRYPT_DEV")
 if ! grep -q "$UUID" /etc/fstab; then
   echo "UUID=$UUID /mnt/data ext4 defaults,nofail 0 2" >> /etc/fstab
 fi
 mount -a
+findmnt -no SOURCE /mnt/data | grep -q dietnet-data || { echo "ERROR: /mnt/data is not the encrypted volume" >&2; exit 1; }
 
 mkdir -p /mnt/data/postgres /mnt/data/uploads
 # Owned by the container users, not world-writable: postgres:16-alpine runs as

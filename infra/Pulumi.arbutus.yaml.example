@@ -1,38 +1,53 @@
-# Copy to Pulumi.arbutus.yaml, then run `pulumi stack select arbutus`
-# (create it first with `pulumi stack init arbutus`).
-#
-# The VMs and their network already exist; this stack touches only the DietNet VM: its
-# security groups, its encrypted data volume and its bootstrap script (DEPLOYMENT.md).
+# Copy to Pulumi.arbutus.yaml (gitignored), then `pulumi stack select arbutus`.
+# The VMs and their network already exist and are only looked up; this stack owns the
+# security groups, which groups each VM port is in, DietNet's data volume and its
+# bootstrap script (DEPLOYMENT.md).
 #
 # Secrets MUST be set with --secret so they're encrypted at rest, e.g.:
 #   pulumi config set --secret dietnet-platform:dbPassword "$(openssl rand -base64 32)"
 config:
-  openstack:cloud: arbutus
+  # clouds.yaml comes from OS_CLIENT_CONFIG_FILE / OS_CLOUD (DEPLOYMENT.md).
+  dietnet-platform:networkName: "def-hussinju-dev-network"
+  dietnet-platform:proxyIp: "192.168.52.179"
 
-  # --- The existing network (must be reused: the VMs are already on it) ---
-  dietnet-platform:reuseExistingNetwork: "true"
-  dietnet-platform:networkName: "def-project-network"   # `openstack network list`
-  dietnet-platform:subnetName: "def-project-subnet"     # `openstack subnet list` (192.168.52.0/24)
-  dietnet-platform:externalNetworkName: "Public-Network" # `openstack network list --external`
+  # One entry per backend VM. Each gets app-<name> (its port, from the proxy only) and
+  # admin-ssh-private. label/ruleDescription must match an existing group being imported.
+  dietnet-platform:services:
+    fivex:
+      ip: "192.168.52.41"
+      port: 80
+      label: "FiveX"
+      ruleDescription: "HTTP from reverse proxy"
+    dietnet:
+      ip: "192.168.52.49"
+      port: 8443           # Caddy's HTTPS port in docker-compose.yml
+      label: "DietNet"
+      ruleDescription: "HTTPS from reverse proxy"
 
-  # --- The existing VMs, by private IP ---
-  dietnet-platform:proxyIp: "192.168.52.179"   # trusted for X-Forwarded-For; the only host allowed in
-  dietnet-platform:dietnetIp: "192.168.52.49"
+  # SSH to the bastion (admin-ssh-public). Include the IP you run `pulumi up` from.
+  # Never 0.0.0.0/0. Real entries live only in your gitignored Pulumi.arbutus.yaml.
+  dietnet-platform:adminSshCidrs:
+    - cidr: "203.0.113.4/32"
+      description: "Your name - where from"
 
-  # The infra team's groups for DietNet (looked up, never created). app-dietnet must
-  # allow TCP 8443 from the reverse-proxy; admin-ssh-private SSH from the bastion.
-  dietnet-platform:dietnetSecurityGroups:
-    - "admin-ssh-private"
-    - "app-dietnet"
+  # Existing OpenStack IDs to adopt on the first `pulumi up` (logical name -> ID); get
+  # them with `openstack security group show <name>` / `openstack volume show`. Rules:
+  # web-public-80, web-public-443, admin-ssh-public-<cidr>, admin-ssh-private-22,
+  # app-<service>-<port>. Attachment: "<instance id>/<volume id>". Remove after adoption.
+  dietnet-platform:importIds:
+    web-public: "<sg id>"
+    dietnet-data: "<volume id>"
+    dietnet-data-attach: "<instance id>/<volume id>"
 
   # --- DietNet ---
-  dietnet-platform:dietnetDomain: "dietnet.mhi-omics.org"  # TBD with Raphaël; DNS A record -> 206.12.101.170
-  dietnet-platform:volumeSizeGb: "150"
-  dietnet-platform:volumeType: "Encrypted-LUKS"  # `openstack volume type show <name>`: must be encrypted
+  dietnet-platform:dietnetDomain: "dietnet.mhi-omics.org"  # DNS A record -> 206.12.101.170
+  dietnet-platform:volumeSizeGb: "50"
+  dietnet-platform:volumeType: "rbd1"   # Arbutus has no encrypted type; LUKS in the VM
   dietnet-platform:gitRepoUrl: "https://github.com/HussinLab/DIETNETWORK.git"
   dietnet-platform:gitRef: "main"
 
-  # --- Secrets: set these with `pulumi config set --secret`, never edit plaintext here ---
+  # --- Secrets: `pulumi config set --secret`, never plaintext here. A secret left as
+  # TBD makes dietnet_bootstrap refuse to run. ---
   # dietnet-platform:dbPassword
   # dietnet-platform:jwtSecret
   # dietnet-platform:adminPassword      (the /admin page login)
@@ -40,4 +55,4 @@ config:
   # dietnet-platform:smtpUsername
   # dietnet-platform:smtpPassword
   # dietnet-platform:turnstileSecretKey
-  # dietnet-platform:turnstileSiteKey   (site key is not sensitive but kept alongside for convenience)
+  # dietnet-platform:turnstileSiteKey

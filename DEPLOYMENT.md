@@ -9,8 +9,8 @@ predictions from the pretrained inference ensemble. Layout:
 backend/    FastAPI: auth, email verification, CAPTCHA, upload intake, job API, SMTP
 worker/     Celery worker: VCF/bgen -> PLINK -> infer.sh -> parse, + 30-day cleanup task
 frontend/   SvelteKit: signup/login, drag-and-drop upload, job dashboard, results view
-infra/      Arbutus: Pulumi (DietNet's security groups, encrypted volume, bootstrap),
-            the DietNet site for the shared Nginx proxy, host firewall script
+infra/      Arbutus: Pulumi (security groups, port groups, DietNet's data volume and
+            bootstrap), the DietNet site for the shared Nginx proxy, host firewall script
 ops/        Zenodo model-file fetch script, 1KGP fold partition, usage-statistics SQL
 docker-compose.yml, Caddyfile          the runtime stack (Caddy/TLS, frontend, backend,
                                         worker, beat, Postgres, Redis) -- used as-is,
@@ -124,128 +124,158 @@ Arbutus. Tear down with `./localDeployICM.sh down`.
 ## Deploying to Arbutus (behind the shared reverse-proxy)
 
 ```
-                     Internet
-                        |
-              206.12.101.170 (floating IP)
-                        |
-   reverse-proxy 192.168.52.179: Nginx (TLS, Let's Encrypt) + SSH bastion
-                        |           private network 192.168.52.0/24
-        +---------------+----------------+
-        v               v                v
-  Metabolomics .213  FiveX .162      DietNet .49
-                                    Caddy :8443 (internal TLS,
-                                    verified by Nginx)
+                        Internet
+                           |
+                 206.12.101.170 (floating IP)
+                           |
+   reverse-proxy 192.168.52.179  [web-public, admin-ssh-public]
+   Nginx (Let's Encrypt TLS, routes by hostname) + SSH bastion
+                           |        private network def-hussinju-dev-network, 192.168.52.0/24
+              +------------+-------------+
+              v                          v
+   fivex-new 192.168.52.41      dietnet-instance 192.168.52.49
+   [app-fivex, admin-ssh-private]  [app-dietnet, admin-ssh-private]
+   HTTP :80                     Caddy :8443 (internal TLS, verified by Nginx)
+                                LUKS-encrypted data volume (dietnet-data)
 ```
 
-The VMs, their network, the reverse-proxy and its security groups belong to the infra
-team's setup (Raphaël Poujol). DietNet follows their conventions:
-- no dedicated floating IP;
-- `admin-ssh-private` for SSH administration;
-- `app-dietnet` for application traffic from the reverse-proxy;
-- public HTTPS on the reverse-proxy;
-- PostgreSQL and Redis internal to the VM.
+All three VMs use persistent (`p`) flavors. `infra/` (Pulumi) owns everything around
+them, but not the VMs themselves, which it only looks up:
+- the security groups and their rules;
+- which groups each VM port is in;
+- DietNet's data volume;
+- DietNet's bootstrap script.
 
-Everything here touches **only the DietNet VM**, plus one added site on the proxy.
+The groups and the volume existed before (made by hand, or by the first deploy); the
+first `pulumi up` adopts them through `importIds`.
 
 ### Network security
 
-- **Security groups: the infra team's, not ours.** Pulumi creates no group. It looks up
-  `admin-ssh-private` and `app-dietnet` by name and makes them the DietNet port's only
-  groups (`enforce=True`). That also removes OpenStack's `default` group, which admits
-  all traffic between its members.
-  - `app-dietnet` must allow TCP 8443 from the reverse-proxy.
-  - `admin-ssh-private` must allow SSH only from the bastion, **not from its own
-    members**. A rule that admits its own members would let every VM in the group SSH
-    to every other VM.
-  - Check both with `openstack security group rule list <name>`.
-- **Host firewall on the DietNet VM** (`infra/scripts/backend_firewall.sh`, iptables,
-  persisted, applied by the bootstrap).
-  - In: only from 192.168.52.179.
-  - Out: no new connections to the subnet, except to the proxy and for DNS/DHCP.
+One network and one security group per role. No group admits its own members, so the
+backends cannot reach each other (`infra/security_groups.py`):
+
+| Group | Rule | On |
+|---|---|---|
+| `web-public` | 80, 443 from anywhere | reverse-proxy |
+| `admin-ssh-public` | 22 from each admin's IP (`adminSshCidrs`) | reverse-proxy |
+| `admin-ssh-private` | 22 from 192.168.52.179 only | every backend |
+| `app-<service>` | the service's port from 192.168.52.179 only | that backend |
+
+- Each port's groups are enforced (`enforce=True`), so no port is in OpenStack's
+  `default` group, which admits all traffic between its members.
+- **Host firewall** on each backend (`infra/scripts/backend_firewall.sh`, iptables,
+  persisted). DietNet's bootstrap applies it; on FiveX, run it by hand.
+  - In: only from the proxy.
+  - Out: no new connections to the subnet, except the proxy and DNS/DHCP.
   - The same rules go in Docker's `DOCKER-USER` chain, because published container
     ports bypass INPUT.
-  - This blocks the other VMs even if a security group is misconfigured.
-- **TLS on both hops.** Nginx terminates public TLS. It re-encrypts to Caddy on the
-  DietNet VM (`tls internal`) and verifies that certificate against Caddy's root
-  (`proxy_ssl_verify`).
-- **Real client IPs.** Nginx *overwrites* `X-Forwarded-For` with the client's address.
-  Caddy accepts that header only from `TRUSTED_PROXIES` (the proxy). The backend's rate
-  limits and `audit_log` therefore see the real client, and a client cannot fake its IP.
+- **TLS on both hops** for DietNet. Nginx terminates public TLS. It re-encrypts to Caddy
+  (`tls internal`) and verifies Caddy's root (`proxy_ssl_verify`). FiveX's hop is still
+  plain HTTP on :80.
+- **Real client IPs.** Nginx overwrites `X-Forwarded-For`, and Caddy trusts it only from
+  `TRUSTED_PROXIES` (the proxy). Rate limits and `audit_log` see the real client.
+- **Encryption at rest.** Arbutus has no encrypted volume type (`openstack volume type
+  list`: `rbd1`, `high_performance`), so the bootstrap encrypts `dietnet-data` with LUKS
+  inside the VM. The key file is on the VM's root disk. That protects the data on the
+  storage cluster, in snapshots and on a detached volume, but not against root on the
+  VM. **Keep a copy of `/etc/luks/dietnet-data.key` off the VM** (e.g. a password
+  manager); without it the data cannot be recovered.
 - **Admin access** goes through the bastion only:
-  `ssh -J <user>@206.12.101.170 ubuntu@192.168.52.49`.
+  `ssh -J <you>@206.12.101.170 ubuntu@192.168.52.49`.
 
 ### Steps
 
-1. **Pulumi** (needs an Arbutus Application Credential):
+1. **Tools and credentials** (once, on the machine you deploy from):
 
    ```bash
    cd infra
-   uv venv venv && VIRTUAL_ENV=$PWD/venv uv pip install -r requirements.txt python-openstackclient pytest
-   ./venv/bin/python -m pytest -q test_infra.py    # offline check of the program
+   UV_PROJECT_ENVIRONMENT=venv uv sync                 # Pulumi SDK, pytest, openstack CLI
+   ./venv/bin/python -m pytest -q test_infra.py        # offline check of the program
+   # Pulumi CLI: https://www.pulumi.com/docs/install/ (e.g. into ~/.pulumi/bin)
 
-   cp clouds.yaml.example clouds.yaml              # fill in the Application Credential
-   export OS_CLIENT_CONFIG_FILE=$(pwd)/clouds.yaml
-   ./venv/bin/openstack security group rule list app-dietnet         # expect 8443 from the proxy
-   ./venv/bin/openstack security group rule list admin-ssh-private   # expect 22 from the bastion only
-
-   pulumi login file://$HOME/.pulumi-state         # state stays on this machine
+   export OS_CLIENT_CONFIG_FILE=$PWD/clouds.yaml OS_CLOUD=openstack   # Application Credential, chmod 600
+   pulumi login file://$HOME/.pulumi-state             # state stays on this machine, not Pulumi Cloud
+   export PULUMI_CONFIG_PASSPHRASE_FILE=$HOME/.pulumi-state/arbutus.passphrase
    pulumi stack init arbutus
-   cp Pulumi.arbutus.yaml.example Pulumi.arbutus.yaml   # network names, domain, volume type
+   cp Pulumi.arbutus.yaml.example Pulumi.arbutus.yaml  # then fill in, incl. importIds
+   ```
 
-   pulumi config set --secret dbPassword "$(openssl rand -base64 32)"
-   pulumi config set --secret jwtSecret "$(openssl rand -base64 48)"
-   pulumi config set --secret adminPassword "$(openssl rand -base64 24)"
-   pulumi config set --secret smtpHost smtp.your-relay.example.org
-   pulumi config set --secret smtpUsername your-smtp-user
-   pulumi config set --secret smtpPassword your-smtp-password
-   pulumi config set --secret turnstileSecretKey your-turnstile-secret
-   pulumi config set --secret turnstileSiteKey your-turnstile-site-key
+   Secrets go in with `pulumi config set --secret`:
+   `dbPassword`, `jwtSecret`, `adminPassword` (generate with `openssl rand`), then
+   `smtpHost`, `smtpUsername`, `smtpPassword`, `turnstileSecretKey`, `turnstileSiteKey`.
+   A secret left as `TBD` makes `dietnet_bootstrap` refuse to run.
 
-   pulumi preview   # must show only: DietNet port groups, the volume and its attachment
+2. **Adopt and apply:**
+
+   ```bash
+   pulumi preview --diff
    pulumi up
    ```
 
-   Before `pulumi up`, confirm that `volumeType` is an encrypted type (open item 2 below).
+   On the first run, `preview` must show only:
+   - imports of the existing groups, rules, `dietnet-data` and its attachment;
+   - creation of `app-dietnet` and its rule;
+   - creation of the three port group assignments (the proxy and FiveX keep the groups
+     they already have).
 
-2. **DietNet VM.** Run the bootstrap, which:
+   No update, replace or delete. After that, `importIds` can be removed from the config.
+
+3. **Clean up the leftovers** from the first deploy (not managed by Pulumi). Check
+   nothing uses them first:
+
+   ```bash
+   openstack security group delete dietnet-web-sg dietnet-internal-sg
+   openstack floating ip delete 134.87.8.105          # unused; the proxy has the only public IP
+   ```
+
+   Also decide on the unattached volumes `fivex-legacy-backup` and `shiny-demo-volume`,
+   and the keypair `dietnet_2`.
+
+4. **DietNet VM.** Run the bootstrap, which:
    - installs Docker;
-   - mounts the encrypted volume (found by its Cinder ID);
+   - LUKS-encrypts and mounts `dietnet-data`;
    - clones `gitRef`, writes `.env`, runs `docker compose up`;
    - applies the host firewall.
 
    ```bash
    pulumi stack output --show-secrets dietnet_bootstrap \
-     | ssh -J <user>@206.12.101.170 ubuntu@192.168.52.49 'sudo bash'
+     | ssh -J <you>@206.12.101.170 ubuntu@192.168.52.49 'sudo bash'
    ```
 
-   The first run takes a while (image builds and the Zenodo model download).
+   If `dietnet-data` still holds the unencrypted filesystem from the first deploy, the
+   script stops. Back up anything you need, then rerun with
+   `'sudo WIPE_DATA_VOLUME=yes bash'` to erase and encrypt it. Afterwards, copy
+   `/etc/luks/dietnet-data.key` somewhere safe off the VM.
    Log: `/var/log/dietnet-bootstrap.log`.
 
-3. **Add DietNet to the proxy.** First point DNS for the hostname at 206.12.101.170, and
-   set the hostname in `infra/proxy/nginx/conf.d/dietnet.conf`. Then copy Caddy's root
-   certificate to the proxy and add the site:
+5. **Add DietNet to the proxy.** First point DNS for the hostname at 206.12.101.170 (the
+   `mhi-omics.org` zone is hosted at WordPress.com), and set it in
+   `infra/proxy/nginx/conf.d/dietnet.conf`. Then:
 
    ```bash
-   ssh -J <user>@206.12.101.170 ubuntu@192.168.52.49 \
+   ssh -J <you>@206.12.101.170 ubuntu@192.168.52.49 \
      'cd /opt/dietnet-platform && sudo docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt' \
-     | ssh <user>@206.12.101.170 'sudo mkdir -p /etc/nginx/upstream-ca && sudo tee /etc/nginx/upstream-ca/dietnet-root.crt >/dev/null'
+     | ssh <you>@206.12.101.170 'sudo mkdir -p /etc/nginx/upstream-ca && sudo tee /etc/nginx/upstream-ca/dietnet-root.crt >/dev/null'
    # copy infra/proxy/ to the proxy, then on it:
    sudo ./add_site.sh nginx/conf.d/dietnet.conf <acme-email>
    ```
 
-   `add_site.sh` changes nothing that belongs to other sites. Its snippets live under
-   `/etc/nginx/snippets/dietnet/`. If `nginx -t` fails, it removes its site file again.
-   Caddy's root is valid for 10 years; copy it again only if the `caddy_data` volume is
-   ever deleted.
+   `add_site.sh` changes nothing that belongs to other sites (its snippets live under
+   `/etc/nginx/snippets/dietnet/`). If `nginx -t` fails, it removes its site file again.
+
+6. **FiveX host firewall:** on fivex-new, run
+   `sudo ./backend_firewall.sh 192.168.52.179 192.168.52.0/24 80` from `infra/scripts/`,
+   after Docker if it uses Docker.
 
 ### Check it
 
-- From the proxy, `nc -zv -w3 192.168.52.49 8443` succeeds. From FiveX or Metabolomics
-  it times out, and so does the reverse direction, from DietNet to .162 and .213.
-- `openstack port list --fixed-ip ip-address=192.168.52.49 --long` lists only
-  `admin-ssh-private` and `app-dietnet`.
-- `curl -I https://<dietnet-host>` returns 200 with HSTS. `eqtlbrowser-cag.mhi-omics.org`
-  still works.
+- From the proxy, `nc -zv -w3 192.168.52.49 8443` succeeds. From fivex-new it times
+  out, and so does the reverse direction (DietNet to .41).
+- `openstack port list --server dietnet-instance --long` lists `app-dietnet` and
+  `admin-ssh-private` only.
+- `curl -I https://dietnet.mhi-omics.org` returns 200 with HSTS, and
+  `https://eqtlbrowser-cag.mhi-omics.org` still works.
+- On the VM, `lsblk -f` shows `/mnt/data` on `dietnet-data` (crypto_LUKS).
 - An end-to-end job (sign up, upload, results email) completes, and `/admin`'s audit log
   shows your real IP.
 
@@ -253,16 +283,20 @@ Everything here touches **only the DietNet VM**, plus one added site on the prox
 
 | Key | Secret? | Notes |
 |---|---|---|
-| `reuseExistingNetwork`, `networkName`, `subnetName`, `externalNetworkName` | no | The existing project network (`openstack network list`, `openstack subnet list`) |
-| `proxyIp` / `dietnetIp` | no | Private IPs of the reverse-proxy and the DietNet VM |
-| `dietnetSecurityGroups` | no | The infra team's groups for the DietNet port (default `admin-ssh-private`, `app-dietnet`) |
-| `dietnetDomain` | no | DietNet's public hostname (DNS A record pointing to 206.12.101.170) |
-| `volumeSizeGb` / `volumeType` | no | `volumeType` must be an *encrypted* type |
+| `networkName` | no | The project network (`def-hussinju-dev-network`) |
+| `proxyIp` | no | The reverse-proxy's private IP |
+| `services` | no | `{name: {ip, port, label, ruleDescription}}` per backend; must include `dietnet` (port 8443) |
+| `adminSshCidrs` | no | `[{cidr, description}]` allowed to SSH to the bastion; `0.0.0.0/0` is refused |
+| `importIds` | no | Logical name → existing OpenStack ID, for the first `pulumi up` only |
+| `dietnetDomain` | no | DietNet's public hostname |
+| `volumeSizeGb` / `volumeType` | no | Must match `dietnet-data` (50, `rbd1`) |
 | `gitRepoUrl` / `gitRef` | no | What the bootstrap clones and deploys |
 | `dbPassword`, `jwtSecret`, `adminPassword`, `smtpHost`, `smtpUsername`, `smtpPassword`, `turnstileSecretKey`, `turnstileSiteKey` | **yes** | `pulumi config set --secret ...` only |
 
-Nothing sensitive is ever committed. `.env`, `clouds.yaml`, `Pulumi.<stack>.yaml` and
-`infra/venv/` are all gitignored; only the `.example` templates are tracked.
+Nothing sensitive is ever committed. `clouds.yaml`, `Pulumi.<stack>.yaml`, `.env` and
+`infra/venv/` are gitignored; only the `.example` templates are tracked. The stack config
+holds the admins' IPs and the encrypted secrets, so keep a backup of it next to the
+Pulumi state (`~/.pulumi-state/`).
 
 ## Admin page
 
@@ -289,8 +323,8 @@ never shown. Logins are rate-limited and recorded in `audit_log`.
 ## Scaling the worker off the web VM
 
 Provision a second instance on the same network. Expose Postgres and Redis on that
-network by binding their ports, and ask the infra team for a group admitting 5432/6379
-from the new VM. Point the worker's
+network by binding their ports, and add an `app-` style group admitting 5432/6379 from
+the new VM (`infra/security_groups.py`). Point the worker's
 `REDIS_URL`/`DATABASE_URL_SYNC` at them. No application code changes are required.
 
 ## Open items flagged for the PI / project owner
@@ -298,20 +332,12 @@ from the new VM. Point the worker's
 The build above uses documented defaults so nothing is blocked, but these
 should be confirmed before going live:
 
-1. **Hostname.** Agree DietNet's hostname with the infra team (DNS for
-   `mhi-omics.org` is hosted at WordPress.com) and set it in the Pulumi config
-   and `infra/proxy/nginx/conf.d/dietnet.conf`.
-2. **`volumeType` must actually be an encrypted type — verify this
-   yourself, nothing in the deploy checks it.** `infra/storage.py`
-   requires a `volumeType` name but the Pulumi OpenStack provider has no
-   way to look up an existing volume type's properties, so a
-   non-encrypted type would deploy without error or warning — this is the
-   platform's entire "encrypted at rest" guarantee for uploaded genotype
-   data, and it rests on this one manual step. Before `pulumi up`, run
-   `openstack volume type show <name>` against your project and confirm
-   it carries an encryption association (ask your Alliance support
-   contact if the output isn't self-explanatory); don't infer it from the
-   type's name alone.
+1. **Hostname.** `dietnet.mhi-omics.org` is a placeholder. Confirm the name and
+   add its DNS record (the `mhi-omics.org` zone is hosted at WordPress.com).
+2. **Encryption at rest is LUKS inside the DietNet VM**, because Arbutus offers no
+   encrypted volume type. The key file sits on the VM's root disk: keep a copy off
+   the VM, and consider Clevis/Tang (key served by the proxy) if the REB/privacy
+   review wants protection against a compromised VM as well.
 3. **SMTP relay.** Defaults to whatever `smtpHost`/port 587 you configure
    — pick the ICM/UdeM institutional relay or a transactional provider
    and set it via secret config.

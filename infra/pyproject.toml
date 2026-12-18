@@ -1,0 +1,13 @@
+[project]
+name = "dietnet-infra"
+version = "0"
+description = "Pulumi program for the Arbutus deploy (see DEPLOYMENT.md)"
+requires-python = ">=3.9"
+dependencies = [
+    "pulumi>=3.130.0,<4.0.0",
+    "pulumi_openstack>=4.0.0,<5.0.0",
+]
+
+[dependency-groups]
+# Not needed by `pulumi up`: the offline tests and the OpenStack CLI used in DEPLOYMENT.md.
+dev = ["pytest", "python-openstackclient"]

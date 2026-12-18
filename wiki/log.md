@@ -182,4 +182,9 @@ rewritten README "Web platform" section, DEPLOYMENT.md and TESTING.md.
 - code/deployment: Pulumi now uses the existing `admin-ssh-private` and `app-dietnet`
   groups on the DietNet port only; proxy-wide setup removed (the proxy is shared and live).
 
+## [2026-12-18] ingest | Arbutus inventory and adoption into Pulumi
+- code/deployment: real inventory (3 VMs; no Metabolomics; FiveX at .41); Pulumi adopts
+  the existing groups and `dietnet-data`, adds `app-dietnet`; LUKS in the VM because
+  Arbutus has no encrypted volume type.
+
 Older log entries are left as written; they describe the repo as it was on their date.

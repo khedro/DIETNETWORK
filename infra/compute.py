@@ -1,8 +1,8 @@
-"""Adopts the existing DietNet VM: puts its port in the infra team's security groups,
-attaches the encrypted data volume, and renders DietNet's bootstrap script.
+"""The VMs' ports and DietNet's bootstrap script.
 
-The VM itself is not a Pulumi resource -- it was created by hand and is only looked up
-by private IP, so `pulumi up`/`destroy` can never replace or delete it."""
+The VMs themselves are not Pulumi resources: they are looked up by private IP, so
+`pulumi up`/`destroy` can never replace or delete them (importing an OpenStack instance
+is fragile -- any attribute that differs, user_data included, can force a replace)."""
 import pathlib
 
 import pulumi
@@ -18,25 +18,28 @@ def _render_user_data(values: dict) -> str:
     return text
 
 
-def attach_security_groups(network_id, dietnet_ip, security_group_ids):
-    """Puts the DietNet VM's port in exactly these groups; enforce=True removes any
-    other group, including `default`. No other VM's port is touched."""
-    port = openstack.networking.get_port(network_id=network_id, fixed_ip=dietnet_ip)
-    openstack.networking.PortSecGroupAssociate(
-        "dietnet-port-sgs",
-        port_id=port.id,
-        security_group_ids=security_group_ids,
-        enforce=True,
-    )
-    return port
+def attach_security_groups(network_id: str, assignments: dict) -> dict:
+    """assignments: {private IP: [SecGroup, ...]}. Makes those the port's only groups;
+    enforce=True also removes any other group, `default` included. Returns {IP: port}."""
+    ports = {}
+    for ip, groups in assignments.items():
+        port = openstack.networking.get_port(network_id=network_id, fixed_ip=ip)
+        openstack.networking.PortSecGroupAssociate(
+            f"port-sgs-{ip}",
+            port_id=port.id,
+            security_group_ids=[g.id for g in groups],
+            enforce=True,
+        )
+        ports[ip] = port
+    return ports
 
 
-def attach_data_volume(instance_id: str, data_volume: openstack.blockstorage.Volume):
-    return openstack.compute.VolumeAttach(
-        "dietnet-data-volume-attach",
-        instance_id=instance_id,
-        volume_id=data_volume.id,
-    )
+def _refuse_placeholders(secrets: dict):
+    """A secret still set to TBD would deploy with a fake SMTP relay or CAPTCHA key, so
+    the script refuses to run instead (the security groups can still be applied)."""
+    todo = sorted(k for k, v in secrets.items() if v == "TBD")
+    if todo:
+        return f"#!/bin/bash\necho 'set these secrets first (pulumi config set --secret): {' '.join(todo)}' >&2\nexit 1\n"
 
 
 def render_dietnet_bootstrap(config: pulumi.Config, proxy_ip: str, data_volume) -> pulumi.Output:
@@ -68,7 +71,7 @@ def render_dietnet_bootstrap(config: pulumi.Config, proxy_ip: str, data_volume) 
     )
     return pulumi.Output.secret(
         secrets.apply(
-            lambda s: _render_user_data(
+            lambda s: _refuse_placeholders(s) or _render_user_data(
                 {
                     **values,
                     "DATA_VOLUME_ID": s["data_volume_id"],
